@@ -399,7 +399,7 @@ export function ChannelCooldown() {
           <Card>
             <CardHeader><CardTitle>规则列表</CardTitle></CardHeader>
             <CardContent className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[820px] text-sm">
                 <thead><tr className="text-left border-b"><th className="p-2">名称</th><th>范围</th><th>状态码</th><th>首字阈值</th><th>空回复</th><th>冷却</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>
                   {rules.map(rule => (
@@ -424,7 +424,7 @@ export function ChannelCooldown() {
           <Card>
             <CardHeader><CardTitle className="flex items-center gap-2"><PauseCircle className="h-5 w-5" />当前冷却</CardTitle></CardHeader>
             <CardContent className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[760px] text-sm">
                 <thead><tr className="text-left border-b"><th className="p-2">渠道</th><th>原因</th><th>触发日志</th><th>剩余</th><th>到期时间</th><th>操作</th></tr></thead>
                 <tbody>
                   {states.map(item => (
@@ -448,7 +448,7 @@ export function ChannelCooldown() {
           <Card>
             <CardHeader><CardTitle className="flex items-center gap-2"><Clock className="h-5 w-5" />事件日志</CardTitle></CardHeader>
             <CardContent className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full min-w-[760px] text-sm">
                 <thead><tr className="text-left border-b"><th className="p-2">时间</th><th>类型</th><th>渠道</th><th>状态码/总耗时</th><th>消息</th></tr></thead>
                 <tbody>
                   {events.map(event => (
