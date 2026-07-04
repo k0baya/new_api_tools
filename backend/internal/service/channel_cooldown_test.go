@@ -44,6 +44,8 @@ func setupChannelCooldownTest(t *testing.T) *ChannelCooldownService {
 			channel_id INTEGER,
 			channel_name TEXT,
 			other TEXT,
+			prompt_tokens INTEGER DEFAULT 0,
+			quota INTEGER DEFAULT 0,
 			completion_tokens INTEGER DEFAULT 0
 		);
 	`)
@@ -217,6 +219,118 @@ func TestChannelCooldownConsecutiveThresholdUsesStreamFirstResponseTime(t *testi
 	}
 	if !ok {
 		t.Fatalf("expected consecutive stream first-response timeout threshold to be satisfied")
+	}
+}
+
+func TestChannelCooldownRejectsEmptyResponseThresholdAboveThree(t *testing.T) {
+	ctx := context.Background()
+	svc := setupChannelCooldownTest(t)
+
+	_, err := svc.CreateRule(ctx, ChannelCooldownRuleInput{
+		Name:                   "invalid empty response threshold",
+		Enabled:                boolPtr(true),
+		ChannelScope:           "selected",
+		ChannelIDs:             []int64{707},
+		EmptyResponseThreshold: 4,
+		CooldownSeconds:        60,
+	})
+	if err == nil {
+		t.Fatalf("expected empty response threshold above 3 to be rejected")
+	}
+}
+
+func TestChannelCooldownEmptyResponseThresholdIsStrictlyConsecutive(t *testing.T) {
+	ctx := context.Background()
+	svc := setupChannelCooldownTest(t)
+	now := time.Now().Unix()
+
+	appDB := svc.appDB.DB
+	appDB.MustExec(`INSERT INTO channels (id, name, status, tag) VALUES (707, 'empty-strict', 1, 'openai')`)
+	appDB.MustExec(`INSERT INTO abilities (channel_id, enabled) VALUES (707, true)`)
+	appDB.MustExec(`INSERT INTO logs (id, created_at, type, content, use_time, is_stream, channel_id, channel_name, other, prompt_tokens, completion_tokens, quota) VALUES
+		(7070, ?, 2, '上游没有返回计费信息，无法扣费（可能是上游超时）', 34, true, 707, 'empty-strict', '{"stream_status":{"status":"ok","end_reason":"eof"},"frt":33359}', 0, 0, 0),
+		(7071, ?, 2, '', 35, true, 707, 'empty-strict', '{"stream_status":{"status":"ok","end_reason":"eof"},"frt":1200}', 195193, 186, 86863),
+		(7072, ?, 2, '上游没有返回计费信息，无法扣费（可能是上游超时）', 34, true, 707, 'empty-strict', '{"stream_status":{"status":"ok","end_reason":"eof"},"frt":33359}', 0, 0, 0)`, now-2, now-1, now)
+
+	_, err := svc.UpdateSettings(ctx, ChannelCooldownSettingsInput{
+		Enabled:                boolPtr(true),
+		ScanIntervalSeconds:    intPtr(5),
+		LogWindowSeconds:       intPtr(300),
+		MaxLogsPerScan:         intPtr(100),
+		RestoreIntervalSeconds: intPtr(5),
+	})
+	if err != nil {
+		t.Fatalf("update settings: %v", err)
+	}
+	_, err = svc.CreateRule(ctx, ChannelCooldownRuleInput{
+		Name:                   "strict empty response cooldown",
+		Enabled:                boolPtr(true),
+		ChannelScope:           "selected",
+		ChannelIDs:             []int64{707},
+		EmptyResponseThreshold: 2,
+		CooldownSeconds:        60,
+		WithinSeconds:          300,
+	})
+	if err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+
+	result, err := svc.ScanOnce(ctx)
+	if err != nil {
+		t.Fatalf("scan once: %v", err)
+	}
+	if result.Matched != 0 || result.CooldownsStarted != 0 {
+		t.Fatalf("scan result = %+v, want no cooldown because success log breaks the empty-response streak", result)
+	}
+
+	var status int
+	if err := appDB.QueryRowx(`SELECT status FROM channels WHERE id = 707`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != 1 {
+		t.Fatalf("channel status = %d, want 1", status)
+	}
+}
+
+func TestChannelCooldownEmptyResponseThresholdStartsCooldown(t *testing.T) {
+	ctx := context.Background()
+	svc := setupChannelCooldownTest(t)
+	now := time.Now().Unix()
+
+	appDB := svc.appDB.DB
+	appDB.MustExec(`INSERT INTO channels (id, name, status, tag) VALUES (708, 'empty-consecutive', 1, 'openai')`)
+	appDB.MustExec(`INSERT INTO abilities (channel_id, enabled) VALUES (708, true)`)
+	appDB.MustExec(`INSERT INTO logs (id, created_at, type, content, use_time, is_stream, channel_id, channel_name, other, prompt_tokens, completion_tokens, quota) VALUES
+		(7080, ?, 2, '上游没有返回计费信息，无法扣费（可能是上游超时）', 34, true, 708, 'empty-consecutive', '{"stream_status":{"status":"ok","end_reason":"eof"},"frt":33359}', 0, 0, 0),
+		(7081, ?, 2, '上游没有返回计费信息，无法扣费（可能是上游超时）', 34, true, 708, 'empty-consecutive', '{"stream_status":{"status":"ok","end_reason":"eof"},"frt":33412}', 0, 0, 0)`, now-1, now)
+
+	_, err := svc.CreateRule(ctx, ChannelCooldownRuleInput{
+		Name:                   "strict empty response cooldown",
+		Enabled:                boolPtr(true),
+		ChannelScope:           "selected",
+		ChannelIDs:             []int64{708},
+		EmptyResponseThreshold: 2,
+		CooldownSeconds:        60,
+		WithinSeconds:          300,
+	})
+	if err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+
+	result, err := svc.ScanOnce(ctx)
+	if err != nil {
+		t.Fatalf("scan once: %v", err)
+	}
+	if result.Matched != 1 || result.CooldownsStarted != 1 {
+		t.Fatalf("scan result = %+v, want one cooldown after two strictly consecutive empty responses", result)
+	}
+
+	var status int
+	if err := appDB.QueryRowx(`SELECT status FROM channels WHERE id = 708`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != 3 {
+		t.Fatalf("channel status = %d, want 3", status)
 	}
 }
 

@@ -24,6 +24,7 @@ interface Rule {
   channel_tags: string[]
   status_codes: string
   timeout_ms: number
+  empty_response_threshold: number
   cooldown_seconds: number
   consecutive_threshold: number
   within_seconds: number
@@ -96,6 +97,7 @@ const defaultRuleForm = {
   channel_tags_text: '',
   status_codes: '429,500-599',
   timeout_ms: 30000,
+  empty_response_threshold: 0,
   cooldown_seconds: 600,
   consecutive_threshold: 1,
   within_seconds: 300,
@@ -213,6 +215,7 @@ export function ChannelCooldown() {
         channel_tags: csvToStrings(ruleForm.channel_tags_text),
         status_codes: ruleForm.status_codes,
         timeout_ms: Number(ruleForm.timeout_ms || 0),
+        empty_response_threshold: Number(ruleForm.empty_response_threshold || 0),
         cooldown_seconds: Number(ruleForm.cooldown_seconds || 600),
         consecutive_threshold: Number(ruleForm.consecutive_threshold || 1),
         within_seconds: Number(ruleForm.within_seconds || 300),
@@ -244,6 +247,7 @@ export function ChannelCooldown() {
       channel_tags_text: rule.channel_tags.join(','),
       status_codes: rule.status_codes,
       timeout_ms: rule.timeout_ms,
+      empty_response_threshold: rule.empty_response_threshold || 0,
       cooldown_seconds: rule.cooldown_seconds,
       consecutive_threshold: rule.consecutive_threshold,
       within_seconds: rule.within_seconds,
@@ -331,7 +335,7 @@ export function ChannelCooldown() {
         <CardContent className="pt-4 flex gap-3 text-sm text-amber-700 dark:text-amber-300">
           <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
           <div>
-            渠道冷却采用旁路日志扫描模式，会有扫描间隔和 NewAPI 渠道缓存同步延迟。它不会改变 NewAPI 请求超时配置；超时阈值只匹配流式日志的首字延迟（logs.other.frt），命中规则后临时写库禁用渠道。
+            渠道冷却采用旁路日志扫描模式，会有扫描间隔和 NewAPI 渠道缓存同步延迟。它不会改变 NewAPI 请求超时配置；超时阈值只匹配流式日志的首字延迟（logs.other.frt），连续空回复只支持 0-3 次严格连续判断，命中规则后临时写库禁用渠道。
           </div>
         </CardContent>
       </Card>
@@ -379,6 +383,7 @@ export function ChannelCooldown() {
               <label className="space-y-1 text-sm">渠道标签（逗号分隔）<Input value={ruleForm.channel_tags_text} onChange={e => setRuleForm({ ...ruleForm, channel_tags_text: e.target.value })} placeholder="openai,proxy-a" /></label>
               <label className="space-y-1 text-sm">状态码表达式<Input value={ruleForm.status_codes} onChange={e => setRuleForm({ ...ruleForm, status_codes: e.target.value })} placeholder="429,500-599,524" /></label>
               <label className="space-y-1 text-sm">流式首字超时阈值（ms）<Input type="number" value={ruleForm.timeout_ms} onChange={e => setRuleForm({ ...ruleForm, timeout_ms: Number(e.target.value) })} /></label>
+              <label className="space-y-1 text-sm">连续空回复<Select value={String(ruleForm.empty_response_threshold)} onChange={e => setRuleForm({ ...ruleForm, empty_response_threshold: Number(e.target.value) })}><option value="0">忽略空回复</option><option value="1">连续 1 次</option><option value="2">连续 2 次</option><option value="3">连续 3 次</option></Select></label>
               <label className="space-y-1 text-sm">冷却时长（秒）<Input type="number" value={ruleForm.cooldown_seconds} onChange={e => setRuleForm({ ...ruleForm, cooldown_seconds: Number(e.target.value) })} /></label>
               <label className="space-y-1 text-sm">连续命中阈值<Input type="number" value={ruleForm.consecutive_threshold} onChange={e => setRuleForm({ ...ruleForm, consecutive_threshold: Number(e.target.value) })} /></label>
               <label className="space-y-1 text-sm">统计窗口（秒）<Input type="number" value={ruleForm.within_seconds} onChange={e => setRuleForm({ ...ruleForm, within_seconds: Number(e.target.value) })} /></label>
@@ -395,7 +400,7 @@ export function ChannelCooldown() {
             <CardHeader><CardTitle>规则列表</CardTitle></CardHeader>
             <CardContent className="overflow-x-auto">
               <table className="w-full text-sm">
-                <thead><tr className="text-left border-b"><th className="p-2">名称</th><th>范围</th><th>状态码</th><th>首字阈值</th><th>冷却</th><th>状态</th><th>操作</th></tr></thead>
+                <thead><tr className="text-left border-b"><th className="p-2">名称</th><th>范围</th><th>状态码</th><th>首字阈值</th><th>空回复</th><th>冷却</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>
                   {rules.map(rule => (
                     <tr key={rule.id} className="border-b">
@@ -403,6 +408,7 @@ export function ChannelCooldown() {
                       <td>{rule.channel_scope === 'selected' ? rule.channel_ids.join(',') : rule.channel_scope === 'tag' ? rule.channel_tags.join(',') : '全部'}</td>
                       <td>{rule.status_codes || '-'}</td>
                       <td>{rule.timeout_ms || 0} ms</td>
+                      <td>{rule.empty_response_threshold ? `连续 ${rule.empty_response_threshold} 次` : '忽略'}</td>
                       <td>{rule.cooldown_seconds} 秒</td>
                       <td><Badge variant={rule.enabled ? 'success' : 'secondary'}>{rule.enabled ? '启用' : '停用'}</Badge></td>
                       <td className="space-x-2"><Button size="sm" variant="outline" onClick={() => editRule(rule)}>编辑</Button><Button size="sm" variant="destructive" onClick={() => void deleteRule(rule.id)}>删除</Button></td>

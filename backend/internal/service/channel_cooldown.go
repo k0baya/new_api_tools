@@ -57,36 +57,38 @@ type ChannelCooldownSettingsInput struct {
 }
 
 type ChannelCooldownRule struct {
-	ID                   int64    `json:"id"`
-	Name                 string   `json:"name"`
-	Enabled              bool     `json:"enabled"`
-	ChannelScope         string   `json:"channel_scope"`
-	ChannelIDs           []int64  `json:"channel_ids"`
-	ChannelTags          []string `json:"channel_tags"`
-	StatusCodes          string   `json:"status_codes"`
-	TimeoutMS            int64    `json:"timeout_ms"`
-	CooldownSeconds      int64    `json:"cooldown_seconds"`
-	ConsecutiveThreshold int      `json:"consecutive_threshold"`
-	WithinSeconds        int64    `json:"within_seconds"`
-	ReasonTemplate       string   `json:"reason_template"`
-	Priority             int      `json:"priority"`
-	CreatedAt            int64    `json:"created_at"`
-	UpdatedAt            int64    `json:"updated_at"`
+	ID                     int64    `json:"id"`
+	Name                   string   `json:"name"`
+	Enabled                bool     `json:"enabled"`
+	ChannelScope           string   `json:"channel_scope"`
+	ChannelIDs             []int64  `json:"channel_ids"`
+	ChannelTags            []string `json:"channel_tags"`
+	StatusCodes            string   `json:"status_codes"`
+	TimeoutMS              int64    `json:"timeout_ms"`
+	EmptyResponseThreshold int      `json:"empty_response_threshold"`
+	CooldownSeconds        int64    `json:"cooldown_seconds"`
+	ConsecutiveThreshold   int      `json:"consecutive_threshold"`
+	WithinSeconds          int64    `json:"within_seconds"`
+	ReasonTemplate         string   `json:"reason_template"`
+	Priority               int      `json:"priority"`
+	CreatedAt              int64    `json:"created_at"`
+	UpdatedAt              int64    `json:"updated_at"`
 }
 
 type ChannelCooldownRuleInput struct {
-	Name                 string   `json:"name"`
-	Enabled              *bool    `json:"enabled,omitempty"`
-	ChannelScope         string   `json:"channel_scope"`
-	ChannelIDs           []int64  `json:"channel_ids"`
-	ChannelTags          []string `json:"channel_tags"`
-	StatusCodes          string   `json:"status_codes"`
-	TimeoutMS            int64    `json:"timeout_ms"`
-	CooldownSeconds      int64    `json:"cooldown_seconds"`
-	ConsecutiveThreshold int      `json:"consecutive_threshold"`
-	WithinSeconds        int64    `json:"within_seconds"`
-	ReasonTemplate       string   `json:"reason_template"`
-	Priority             int      `json:"priority"`
+	Name                   string   `json:"name"`
+	Enabled                *bool    `json:"enabled,omitempty"`
+	ChannelScope           string   `json:"channel_scope"`
+	ChannelIDs             []int64  `json:"channel_ids"`
+	ChannelTags            []string `json:"channel_tags"`
+	StatusCodes            string   `json:"status_codes"`
+	TimeoutMS              int64    `json:"timeout_ms"`
+	EmptyResponseThreshold int      `json:"empty_response_threshold"`
+	CooldownSeconds        int64    `json:"cooldown_seconds"`
+	ConsecutiveThreshold   int      `json:"consecutive_threshold"`
+	WithinSeconds          int64    `json:"within_seconds"`
+	ReasonTemplate         string   `json:"reason_template"`
+	Priority               int      `json:"priority"`
 }
 
 type ChannelCooldownState struct {
@@ -168,13 +170,23 @@ type channelCooldownLogRow struct {
 	ChannelID        int64
 	ChannelName      string
 	Other            string
+	PromptTokens     int64
 	CompletionTokens int64
+	Quota            int64
 }
 
 type channelCooldownStatusMatcher struct {
 	codes  map[int]bool
 	ranges [][2]int
 }
+
+type channelCooldownMatchKind string
+
+const (
+	channelCooldownMatchStatus        channelCooldownMatchKind = "status"
+	channelCooldownMatchTimeout       channelCooldownMatchKind = "timeout"
+	channelCooldownMatchEmptyResponse channelCooldownMatchKind = "empty_response"
+)
 
 func NewChannelCooldownService() *ChannelCooldownService {
 	return &ChannelCooldownService{
@@ -268,10 +280,10 @@ func (s *ChannelCooldownService) CreateRule(ctx context.Context, input ChannelCo
 	ids, _ := json.Marshal(rule.ChannelIDs)
 	tags, _ := json.Marshal(rule.ChannelTags)
 	res, err := store.ExecContext(ctx, `INSERT INTO channel_cooldown_rules
-		(name, enabled, channel_scope, channel_ids, channel_tags, status_codes, timeout_ms, cooldown_seconds, consecutive_threshold, within_seconds, reason_template, priority, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(name, enabled, channel_scope, channel_ids, channel_tags, status_codes, timeout_ms, empty_response_threshold, cooldown_seconds, consecutive_threshold, within_seconds, reason_template, priority, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rule.Name, boolToInt(rule.Enabled), rule.ChannelScope, string(ids), string(tags), rule.StatusCodes,
-		rule.TimeoutMS, rule.CooldownSeconds, rule.ConsecutiveThreshold, rule.WithinSeconds,
+		rule.TimeoutMS, rule.EmptyResponseThreshold, rule.CooldownSeconds, rule.ConsecutiveThreshold, rule.WithinSeconds,
 		rule.ReasonTemplate, rule.Priority, rule.CreatedAt, rule.UpdatedAt)
 	if err != nil {
 		return ChannelCooldownRule{}, err
@@ -297,11 +309,11 @@ func (s *ChannelCooldownService) UpdateRule(ctx context.Context, id int64, input
 	ids, _ := json.Marshal(rule.ChannelIDs)
 	tags, _ := json.Marshal(rule.ChannelTags)
 	res, err := store.ExecContext(ctx, `UPDATE channel_cooldown_rules SET
-		name=?, enabled=?, channel_scope=?, channel_ids=?, channel_tags=?, status_codes=?, timeout_ms=?,
+		name=?, enabled=?, channel_scope=?, channel_ids=?, channel_tags=?, status_codes=?, timeout_ms=?, empty_response_threshold=?,
 		cooldown_seconds=?, consecutive_threshold=?, within_seconds=?, reason_template=?, priority=?, updated_at=?
 		WHERE id=?`,
 		rule.Name, boolToInt(rule.Enabled), rule.ChannelScope, string(ids), string(tags), rule.StatusCodes,
-		rule.TimeoutMS, rule.CooldownSeconds, rule.ConsecutiveThreshold, rule.WithinSeconds,
+		rule.TimeoutMS, rule.EmptyResponseThreshold, rule.CooldownSeconds, rule.ConsecutiveThreshold, rule.WithinSeconds,
 		rule.ReasonTemplate, rule.Priority, rule.UpdatedAt, id)
 	if err != nil {
 		return ChannelCooldownRule{}, err
@@ -437,9 +449,18 @@ func (s *ChannelCooldownService) ScanOnce(ctx context.Context) (ChannelCooldownS
 		statusCode := extractChannelCooldownStatusCode(logRow)
 		channelTag := channelTags[logRow.ChannelID]
 		for _, rule := range rules {
-			matched, reason := ruleMatchesChannelCooldownLog(rule, logRow, statusCode, channelTag)
+			matched, reason, matchKind := ruleMatchesChannelCooldownLogDetailed(rule, logRow, statusCode, channelTag)
 			if !matched {
 				continue
+			}
+			if matchKind == channelCooldownMatchEmptyResponse {
+				emptyOK, err := s.emptyResponseThresholdSatisfied(ctx, rule, logRow)
+				if err != nil {
+					return result, err
+				}
+				if !emptyOK {
+					continue
+				}
 			}
 			thresholdOK, err := s.consecutiveThresholdSatisfied(ctx, rule, logRow, channelTag)
 			if err != nil {
@@ -794,7 +815,8 @@ func (s *ChannelCooldownService) fetchCooldownLogs(ctx context.Context, lastLogI
 		COALESCE(model_name,'') as model_name, COALESCE(use_time,0) as use_time,
 		COALESCE(is_stream,0) as is_stream,
 		COALESCE(channel_id,0) as channel_id, COALESCE(channel_name,'') as channel_name,
-		COALESCE(other,'') as other, COALESCE(completion_tokens,0) as completion_tokens
+		COALESCE(other,'') as other, COALESCE(prompt_tokens,0) as prompt_tokens,
+		COALESCE(completion_tokens,0) as completion_tokens, COALESCE(quota,0) as quota
 		FROM logs WHERE ` + where + ` ORDER BY id ASC LIMIT ?`)
 	rows, err := s.logDB.QueryWithTimeout(30*time.Second, query, args...)
 	if err != nil {
@@ -813,7 +835,9 @@ func (s *ChannelCooldownService) fetchCooldownLogs(ctx context.Context, lastLogI
 			ChannelID:        cooldownToInt64(row["channel_id"]),
 			ChannelName:      cooldownToString(row["channel_name"]),
 			Other:            cooldownToString(row["other"]),
+			PromptTokens:     cooldownToInt64(row["prompt_tokens"]),
 			CompletionTokens: cooldownToInt64(row["completion_tokens"]),
+			Quota:            cooldownToInt64(row["quota"]),
 		})
 	}
 	return result, nil
@@ -831,7 +855,8 @@ func (s *ChannelCooldownService) consecutiveThresholdSatisfied(ctx context.Conte
 		COALESCE(use_time,0) as use_time, COALESCE(is_stream,0) as is_stream,
 		COALESCE(channel_id,0) as channel_id,
 		COALESCE(channel_name,'') as channel_name, COALESCE(other,'') as other,
-		COALESCE(completion_tokens,0) as completion_tokens
+		COALESCE(prompt_tokens,0) as prompt_tokens, COALESCE(completion_tokens,0) as completion_tokens,
+		COALESCE(quota,0) as quota
 		FROM logs WHERE channel_id=? AND created_at>=? AND created_at<=? AND type IN (2,5)
 		ORDER BY id DESC LIMIT ?`)
 	rows, err := s.logDB.QueryWithTimeout(15*time.Second, query, logRow.ChannelID, logRow.CreatedAt-within, logRow.CreatedAt, rule.ConsecutiveThreshold*3)
@@ -850,7 +875,9 @@ func (s *ChannelCooldownService) consecutiveThresholdSatisfied(ctx context.Conte
 			ChannelID:        cooldownToInt64(row["channel_id"]),
 			ChannelName:      cooldownToString(row["channel_name"]),
 			Other:            cooldownToString(row["other"]),
+			PromptTokens:     cooldownToInt64(row["prompt_tokens"]),
 			CompletionTokens: cooldownToInt64(row["completion_tokens"]),
+			Quota:            cooldownToInt64(row["quota"]),
 		}
 		code := extractChannelCooldownStatusCode(candidate)
 		if matched, _ := ruleMatchesChannelCooldownLog(rule, candidate, code, channelTag); matched {
@@ -858,6 +885,54 @@ func (s *ChannelCooldownService) consecutiveThresholdSatisfied(ctx context.Conte
 		}
 	}
 	return count >= rule.ConsecutiveThreshold, nil
+}
+
+func (s *ChannelCooldownService) emptyResponseThresholdSatisfied(ctx context.Context, rule ChannelCooldownRule, logRow channelCooldownLogRow) (bool, error) {
+	threshold := rule.EmptyResponseThreshold
+	if threshold <= 0 {
+		return true, nil
+	}
+	if threshold == 1 {
+		return isChannelCooldownEmptyResponse(logRow), nil
+	}
+	within := rule.WithinSeconds
+	if within <= 0 {
+		within = defaultChannelCooldownWithin
+	}
+	query := s.logDB.RebindQuery(`SELECT id, created_at, type, COALESCE(content,'') as content,
+		COALESCE(use_time,0) as use_time, COALESCE(is_stream,0) as is_stream,
+		COALESCE(channel_id,0) as channel_id,
+		COALESCE(channel_name,'') as channel_name, COALESCE(other,'') as other,
+		COALESCE(prompt_tokens,0) as prompt_tokens, COALESCE(completion_tokens,0) as completion_tokens,
+		COALESCE(quota,0) as quota
+		FROM logs WHERE channel_id=? AND created_at>=? AND id<=? AND type IN (2,5)
+		ORDER BY id DESC LIMIT ?`)
+	rows, err := s.logDB.QueryWithTimeout(15*time.Second, query, logRow.ChannelID, logRow.CreatedAt-within, logRow.ID, threshold)
+	if err != nil {
+		return false, err
+	}
+	count := 0
+	for _, row := range rows {
+		candidate := channelCooldownLogRow{
+			ID:               cooldownToInt64(row["id"]),
+			CreatedAt:        cooldownToInt64(row["created_at"]),
+			Type:             cooldownToInt64(row["type"]),
+			Content:          cooldownToString(row["content"]),
+			UseTime:          cooldownToInt64(row["use_time"]),
+			IsStream:         cooldownToInt64(row["is_stream"]) != 0,
+			ChannelID:        cooldownToInt64(row["channel_id"]),
+			ChannelName:      cooldownToString(row["channel_name"]),
+			Other:            cooldownToString(row["other"]),
+			PromptTokens:     cooldownToInt64(row["prompt_tokens"]),
+			CompletionTokens: cooldownToInt64(row["completion_tokens"]),
+			Quota:            cooldownToInt64(row["quota"]),
+		}
+		if !isChannelCooldownEmptyResponse(candidate) {
+			break
+		}
+		count++
+	}
+	return count >= threshold, nil
 }
 
 func (s *ChannelCooldownService) channelTagsForLogs(ctx context.Context, logs []channelCooldownLogRow) map[int64]string {
@@ -1090,6 +1165,7 @@ func ensureChannelCooldownTables(ctx context.Context, db *sql.DB) error {
 			channel_tags TEXT NOT NULL DEFAULT '[]',
 			status_codes TEXT NOT NULL DEFAULT '',
 			timeout_ms INTEGER NOT NULL DEFAULT 0,
+			empty_response_threshold INTEGER NOT NULL DEFAULT 0,
 			cooldown_seconds INTEGER NOT NULL DEFAULT 600,
 			consecutive_threshold INTEGER NOT NULL DEFAULT 1,
 			within_seconds INTEGER NOT NULL DEFAULT 300,
@@ -1143,6 +1219,9 @@ func ensureChannelCooldownTables(ctx context.Context, db *sql.DB) error {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
+	}
+	if err := ensureSQLiteColumn(ctx, db, "channel_cooldown_rules", "empty_response_threshold", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
 	}
 	_, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO channel_cooldown_settings
 		(id, enabled, scan_interval_seconds, log_window_seconds, max_logs_per_scan, restore_interval_seconds, require_consecutive_failures, updated_at)
@@ -1209,8 +1288,11 @@ func normalizeChannelCooldownRuleInput(id int64, input ChannelCooldownRuleInput,
 			return ChannelCooldownRule{}, err
 		}
 	}
-	if statusCodes == "" && input.TimeoutMS <= 0 {
-		return ChannelCooldownRule{}, fmt.Errorf("status_codes or timeout_ms is required")
+	if input.EmptyResponseThreshold < 0 || input.EmptyResponseThreshold > 3 {
+		return ChannelCooldownRule{}, fmt.Errorf("empty_response_threshold must be between 0 and 3")
+	}
+	if statusCodes == "" && input.TimeoutMS <= 0 && input.EmptyResponseThreshold <= 0 {
+		return ChannelCooldownRule{}, fmt.Errorf("status_codes, timeout_ms, or empty_response_threshold is required")
 	}
 	if scope == "selected" && len(input.ChannelIDs) == 0 {
 		return ChannelCooldownRule{}, fmt.Errorf("channel_ids is required for selected scope")
@@ -1231,26 +1313,27 @@ func normalizeChannelCooldownRuleInput(id int64, input ChannelCooldownRuleInput,
 		within = defaultChannelCooldownWithin
 	}
 	return ChannelCooldownRule{
-		ID:                   id,
-		Name:                 strings.TrimSpace(input.Name),
-		Enabled:              enabled,
-		ChannelScope:         scope,
-		ChannelIDs:           dedupeCooldownInt64(input.ChannelIDs),
-		ChannelTags:          dedupeCooldownStrings(input.ChannelTags),
-		StatusCodes:          statusCodes,
-		TimeoutMS:            input.TimeoutMS,
-		CooldownSeconds:      cooldown,
-		ConsecutiveThreshold: threshold,
-		WithinSeconds:        within,
-		ReasonTemplate:       strings.TrimSpace(input.ReasonTemplate),
-		Priority:             input.Priority,
-		CreatedAt:            createdAt,
-		UpdatedAt:            updatedAt,
+		ID:                     id,
+		Name:                   strings.TrimSpace(input.Name),
+		Enabled:                enabled,
+		ChannelScope:           scope,
+		ChannelIDs:             dedupeCooldownInt64(input.ChannelIDs),
+		ChannelTags:            dedupeCooldownStrings(input.ChannelTags),
+		StatusCodes:            statusCodes,
+		TimeoutMS:              input.TimeoutMS,
+		EmptyResponseThreshold: input.EmptyResponseThreshold,
+		CooldownSeconds:        cooldown,
+		ConsecutiveThreshold:   threshold,
+		WithinSeconds:          within,
+		ReasonTemplate:         strings.TrimSpace(input.ReasonTemplate),
+		Priority:               input.Priority,
+		CreatedAt:              createdAt,
+		UpdatedAt:              updatedAt,
 	}, nil
 }
 
 func channelCooldownRuleSelectSQL() string {
-	return `SELECT id, name, enabled, channel_scope, channel_ids, channel_tags, status_codes, timeout_ms, cooldown_seconds, consecutive_threshold, within_seconds, reason_template, priority, created_at, updated_at FROM channel_cooldown_rules`
+	return `SELECT id, name, enabled, channel_scope, channel_ids, channel_tags, status_codes, timeout_ms, empty_response_threshold, cooldown_seconds, consecutive_threshold, within_seconds, reason_template, priority, created_at, updated_at FROM channel_cooldown_rules`
 }
 
 func loadEnabledChannelCooldownRules(ctx context.Context, db *sql.DB) ([]ChannelCooldownRule, error) {
@@ -1278,7 +1361,7 @@ func scanChannelCooldownRule(scanner cooldownScanner) (ChannelCooldownRule, erro
 	var rule ChannelCooldownRule
 	var enabled int
 	var ids, tags string
-	err := scanner.Scan(&rule.ID, &rule.Name, &enabled, &rule.ChannelScope, &ids, &tags, &rule.StatusCodes, &rule.TimeoutMS, &rule.CooldownSeconds, &rule.ConsecutiveThreshold, &rule.WithinSeconds, &rule.ReasonTemplate, &rule.Priority, &rule.CreatedAt, &rule.UpdatedAt)
+	err := scanner.Scan(&rule.ID, &rule.Name, &enabled, &rule.ChannelScope, &ids, &tags, &rule.StatusCodes, &rule.TimeoutMS, &rule.EmptyResponseThreshold, &rule.CooldownSeconds, &rule.ConsecutiveThreshold, &rule.WithinSeconds, &rule.ReasonTemplate, &rule.Priority, &rule.CreatedAt, &rule.UpdatedAt)
 	if err != nil {
 		return rule, err
 	}
@@ -1410,6 +1493,72 @@ func extractChannelCooldownFirstResponseTimeMS(row channelCooldownLogRow) int64 
 	return frt
 }
 
+func isChannelCooldownEmptyResponse(row channelCooldownLogRow) bool {
+	if row.Type != 2 || !row.IsStream {
+		return false
+	}
+	if row.PromptTokens != 0 || row.CompletionTokens != 0 || row.Quota != 0 {
+		return false
+	}
+	status, endReason := extractChannelCooldownStreamStatus(row.Other)
+	return status == "ok" && endReason == "eof"
+}
+
+func extractChannelCooldownStreamStatus(raw string) (string, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.HasPrefix(raw, "{") {
+		return "", ""
+	}
+	var v interface{}
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		return "", ""
+	}
+	streamStatus, ok := findCooldownObjectField(v, "stream_status")
+	if !ok {
+		return "", ""
+	}
+	return strings.ToLower(strings.TrimSpace(cooldownStringField(streamStatus, "status"))),
+		strings.ToLower(strings.TrimSpace(cooldownStringField(streamStatus, "end_reason")))
+}
+
+func findCooldownObjectField(v interface{}, key string) (map[string]interface{}, bool) {
+	switch val := v.(type) {
+	case map[string]interface{}:
+		if nested, ok := val[key].(map[string]interface{}); ok {
+			return nested, true
+		}
+		for _, item := range val {
+			if found, ok := findCooldownObjectField(item, key); ok {
+				return found, true
+			}
+		}
+	case []interface{}:
+		for _, item := range val {
+			if found, ok := findCooldownObjectField(item, key); ok {
+				return found, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func cooldownStringField(m map[string]interface{}, key string) string {
+	if m == nil {
+		return ""
+	}
+	switch val := m[key].(type) {
+	case string:
+		return val
+	case []byte:
+		return string(val)
+	default:
+		if val == nil {
+			return ""
+		}
+		return fmt.Sprint(val)
+	}
+}
+
 func extractCooldownIntFromJSON(raw, key string) int64 {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || !strings.HasPrefix(raw, "{") || key == "" {
@@ -1459,19 +1608,27 @@ func cooldownNumberAsStatus(v interface{}) int {
 }
 
 func ruleMatchesChannelCooldownLog(rule ChannelCooldownRule, row channelCooldownLogRow, statusCode int, channelTag string) (bool, string) {
+	matched, reason, _ := ruleMatchesChannelCooldownLogDetailed(rule, row, statusCode, channelTag)
+	return matched, reason
+}
+
+func ruleMatchesChannelCooldownLogDetailed(rule ChannelCooldownRule, row channelCooldownLogRow, statusCode int, channelTag string) (bool, string, channelCooldownMatchKind) {
 	if !rule.Enabled || row.ChannelID <= 0 || !ruleMatchesCooldownChannel(rule, row.ChannelID, channelTag) {
-		return false, ""
+		return false, "", ""
 	}
 	if rule.StatusCodes != "" {
 		matcher, _ := parseChannelCooldownStatusCodes(rule.StatusCodes)
 		if matcher.Matches(statusCode) {
-			return true, buildChannelCooldownReason(rule, statusCode, row)
+			return true, buildChannelCooldownReason(rule, statusCode, row), channelCooldownMatchStatus
 		}
 	}
 	if channelCooldownTimeoutMatched(rule, row) {
-		return true, buildChannelCooldownReason(rule, statusCode, row)
+		return true, buildChannelCooldownReason(rule, statusCode, row), channelCooldownMatchTimeout
 	}
-	return false, ""
+	if rule.EmptyResponseThreshold > 0 && isChannelCooldownEmptyResponse(row) {
+		return true, buildChannelCooldownEmptyResponseReason(rule, row), channelCooldownMatchEmptyResponse
+	}
+	return false, "", ""
 }
 
 func ruleMatchesCooldownChannel(rule ChannelCooldownRule, channelID int64, tag string) bool {
@@ -1524,6 +1681,20 @@ func buildChannelCooldownReason(rule ChannelCooldownRule, statusCode int, row ch
 	}
 	if len(parts) == 0 {
 		return "渠道冷却触发"
+	}
+	return strings.Join(parts, "，")
+}
+
+func buildChannelCooldownEmptyResponseReason(rule ChannelCooldownRule, row channelCooldownLogRow) string {
+	if rule.ReasonTemplate != "" {
+		return rule.ReasonTemplate
+	}
+	parts := []string{fmt.Sprintf("连续空回复 %d 次", rule.EmptyResponseThreshold)}
+	if row.UseTime > 0 {
+		parts = append(parts, fmt.Sprintf("耗时 %dms", row.UseTime))
+	}
+	if rule.Name != "" {
+		parts = append(parts, "规则: "+rule.Name)
 	}
 	return strings.Join(parts, "，")
 }
