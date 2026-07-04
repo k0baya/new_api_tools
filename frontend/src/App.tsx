@@ -14,9 +14,10 @@ const ModelStatusMonitor = lazy(() => import('./components/ModelStatusMonitor').
 const AutoGroup = lazy(() => import('./components/AutoGroup').then(m => ({ default: m.AutoGroup })))
 const Tokens = lazy(() => import('./components/Tokens').then(m => ({ default: m.Tokens })))
 const AbuseBroadcast = lazy(() => import('./components/AbuseBroadcast').then(m => ({ default: m.AbuseBroadcast })))
+const ChannelCooldown = lazy(() => import('./components/ChannelCooldown').then(m => ({ default: m.ChannelCooldown })))
 
 // Valid tabs
-const validTabs: TabType[] = ['dashboard', 'topups', 'risk', 'abuse-broadcast', 'ip-analysis', 'analytics', 'model-status', 'users', 'tokens', 'auto-group', 'redemptions']
+const validTabs: TabType[] = ['dashboard', 'topups', 'risk', 'abuse-broadcast', 'channel-cooldown', 'ip-analysis', 'analytics', 'model-status', 'users', 'tokens', 'auto-group', 'redemptions']
 
 // 旧路径迁移：generator / history 现合并到 redemptions 内部 tab
 const legacyRedirects: Record<string, string> = {
@@ -164,6 +165,8 @@ function App() {
         return <RealtimeRanking />
       case 'abuse-broadcast':
         return <AbuseBroadcast />
+      case 'channel-cooldown':
+        return <ChannelCooldown />
       case 'ip-analysis':
         return <IPAnalysis />
       case 'analytics':

@@ -43,6 +43,7 @@
 | 兑换码管理 | 批量生成兑换码，支持固定/随机额度、前缀、过期时间、高级筛选、复制和批量删除。 |
 | 风控中心 | 查看高频请求、额度消耗、关联账号、同 IP 注册、Token 轮换、封禁记录和用户风险画像。 |
 | 联合违规广播 | 接入独立 `newapi-tool-AbuseHub`，同步外部通报，本地匹配 email / OAuth / LinuxDo / IP 等身份线索，由管理员人工复核。 |
+| 渠道冷却 | 按渠道配置状态码、流式首字延迟阈值和冷却时长；命中日志后临时禁用渠道，到期后只恢复本工具发起的冷却。 |
 | IP 与日志分析 | 对大表 `logs` 做缓存化统计，提供 IP 分布、共享 IP、用户请求排行、模型使用和同步状态。 |
 | 模型监控 | 配置模型状态看板、时间窗口、展示主题、刷新间隔、分组和可公开嵌入的模型状态页。 |
 | 用户与令牌运维 | 用户列表、封禁/解封、软删除清理、令牌统计、分组预览和自动分组任务。 |
@@ -141,6 +142,20 @@ NewAPI-Tool 接入流程：
 
 之后 NewAPI-Tool 会定时拉取 `GET /v1/reports`，并把收到的通报写入本地 SQLite 缓存（`DATA_DIR/abuse-broadcast.db`），不修改 NewAPI 原有表结构。
 
+## 渠道冷却
+
+「渠道冷却」用于处理上游渠道短时间异常的场景。管理员可以在前端新增规则，按指定渠道 ID、渠道标签或全部渠道匹配日志中的状态码和流式首字延迟表现：
+
+- 状态码表达式支持 `429`、`500-599`、`429,500-599,524`。
+- 超时阈值只针对流式日志生效，基于 `logs.is_stream = true` 且 `logs.other` JSON 中的 `frt`（NewAPI 前端“首字”延迟，毫秒）；`frt <= 0` 或非流式日志不会触发超时冷却。
+- 命中后本工具会写 NewAPI 主库：`channels.status = 3`，并同步 `abilities.enabled = false`。
+- 冷却到期后仅恢复本工具本地状态表中 `restore_status='pending'` 的渠道：`channels.status = 1`，`abilities.enabled = true`。
+- 若管理员在冷却期间手动禁用为 `channels.status = 2`，本工具会跳过自动恢复，避免覆盖人工操作。
+
+渠道冷却的规则、状态、事件和扫描游标写入本工具本地状态库 `DATA_DIR/abuse-broadcast.db` 的 `channel_cooldown_*` 表，复用联合广播所在 SQLite 文件，不新增独立 SQLite，也不修改 NewAPI 原始 schema。
+
+> 注意：渠道冷却是旁路日志扫描模式，不接管 NewAPI 请求流量，也不会修改 NewAPI 的请求超时配置。写库禁用后，实际停止选用该渠道的时间还取决于 NewAPI 进程自身的渠道缓存同步频率。
+
 ## 本地开发
 
 后端：
@@ -172,6 +187,7 @@ npm run dev
 | 兑换码 | `GET /api/redemptions`、`POST /api/redemptions/generate` |
 | 风控 | `GET /api/risk/*`、`GET /api/ip/*`、`POST /api/ai-ban/*` |
 | 联合广播 | `GET /api/abuse-broadcast/*`、`POST /api/abuse-broadcast/*` |
+| 渠道冷却 | `GET /api/channel-cooldown/*`、`POST /api/channel-cooldown/scan`、`POST /api/channel-cooldown/channels/:id/*` |
 | 模型状态 | `GET /api/model-status/*`、`GET /api/embed/model-status/*` |
 | 用户与令牌 | `GET /api/users`、`GET /api/tokens`、`GET /api/auto-group/*` |
 | 存储与系统 | `GET /api/storage/*`、`GET /api/system/*` |

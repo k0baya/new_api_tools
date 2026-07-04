@@ -100,6 +100,7 @@ func main() {
 		handler.RegisterRiskMonitoringRoutes(api)
 		handler.RegisterModelStatusRoutes(api)
 		handler.RegisterAbuseBroadcastRoutes(api)
+		handler.RegisterChannelCooldownRoutes(api)
 
 		// Phase 2.4: Token Management
 		handler.RegisterTokenRoutes(api)
@@ -121,6 +122,9 @@ func main() {
 
 	stopAbuseBroadcast := make(chan struct{})
 	go backgroundSyncAbuseBroadcast(stopAbuseBroadcast)
+
+	stopChannelCooldown := make(chan struct{})
+	go backgroundChannelCooldown(stopChannelCooldown)
 
 	// ========== 8. Start server with graceful shutdown ==========
 	srv := &http.Server{
@@ -149,6 +153,7 @@ func main() {
 	// Stop background tasks
 	close(stopIPEnforce)
 	close(stopAbuseBroadcast)
+	close(stopChannelCooldown)
 
 	// Give the server 10 seconds to finish processing requests
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -306,6 +311,103 @@ func syncAbuseBroadcastOnce() {
 	if result.PulledEvents > 0 {
 		logger.L.Success(fmt.Sprintf("[违规广播] 已同步 %d 个事件，写入 %d 条通报，cursor=%d",
 			result.PulledEvents, result.StoredReports, result.NextCursor))
+	}
+}
+
+// backgroundChannelCooldown supervises channel cooldown scan and restore loops.
+// It re-reads settings every tick so the frontend can change intervals without restart.
+func backgroundChannelCooldown(stop <-chan struct{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.L.Error(fmt.Sprintf("[渠道冷却] 后台任务 panic: %v", r))
+		}
+	}()
+
+	select {
+	case <-time.After(25 * time.Second):
+	case <-stop:
+		return
+	}
+
+	logger.L.System("[渠道冷却] 后台扫描任务已启动")
+	const idleInterval = 60 * time.Second
+	currentInterval := idleInterval
+	timer := time.NewTimer(currentInterval)
+	defer timer.Stop()
+
+	loadInterval := func() (time.Duration, bool) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		settings, err := service.NewChannelCooldownService().GetSettings(ctx)
+		if err != nil {
+			logger.L.Debug("[渠道冷却] 读取配置失败: " + err.Error())
+			return idleInterval, false
+		}
+		if !settings.Enabled {
+			return idleInterval, false
+		}
+		return time.Duration(channelCooldownBackgroundIntervalSeconds(settings)) * time.Second, true
+	}
+
+	for {
+		select {
+		case <-timer.C:
+			next, active := loadInterval()
+			if active {
+				channelCooldownOnce()
+			}
+			if next != currentInterval {
+				logger.L.System(fmt.Sprintf("[渠道冷却] 调整扫描间隔为 %s (active=%v)", next, active))
+				currentInterval = next
+			}
+			timer.Reset(currentInterval)
+		case <-stop:
+			logger.L.System("[渠道冷却] 后台扫描任务已停止")
+			return
+		}
+	}
+}
+
+func channelCooldownBackgroundIntervalSeconds(settings service.ChannelCooldownSettings) int {
+	scan := settings.ScanIntervalSeconds
+	if scan <= 0 {
+		scan = 30
+	}
+	restore := settings.RestoreIntervalSeconds
+	if restore <= 0 {
+		restore = 30
+	}
+	if restore < scan {
+		return restore
+	}
+	return scan
+}
+
+func channelCooldownOnce() {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.L.Error(fmt.Sprintf("[渠道冷却] 执行 panic: %v", r))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	svc := service.NewChannelCooldownService()
+	restore, err := svc.RestoreExpiredCooldowns(ctx)
+	if err != nil {
+		logger.L.Warn("[渠道冷却] 恢复检查失败: " + err.Error())
+	} else if restore.Restored > 0 || restore.Skipped > 0 || restore.Failed > 0 {
+		logger.L.System(fmt.Sprintf("[渠道冷却] 恢复检查: restored=%d skipped=%d failed=%d", restore.Restored, restore.Skipped, restore.Failed))
+	}
+
+	scan, err := svc.ScanOnce(ctx)
+	if err != nil {
+		logger.L.Warn("[渠道冷却] 扫描失败: " + err.Error())
+		return
+	}
+	if scan.Matched > 0 || scan.CooldownsStarted > 0 || scan.CooldownsExtended > 0 {
+		logger.L.System(fmt.Sprintf("[渠道冷却] 扫描完成: scanned=%d matched=%d started=%d extended=%d skipped=%d",
+			scan.ScannedLogs, scan.Matched, scan.CooldownsStarted, scan.CooldownsExtended, scan.Skipped))
 	}
 }
 
