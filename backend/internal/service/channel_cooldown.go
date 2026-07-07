@@ -149,14 +149,18 @@ type ChannelCooldownManualRestoreInput struct {
 }
 
 type ChannelCooldownChannel struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Type     int64  `json:"type"`
-	Status   int64  `json:"status"`
-	Tag      string `json:"tag"`
-	Group    string `json:"group"`
-	Priority int64  `json:"priority"`
-	AutoBan  int64  `json:"auto_ban"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Type        int64  `json:"type"`
+	TypeLabel   string `json:"type_label"`
+	Status      int64  `json:"status"`
+	StatusLabel string `json:"status_label"`
+	Tag         string `json:"tag"`
+	Group       string `json:"group"`
+	BaseURL     string `json:"base_url"`
+	Models      string `json:"models"`
+	Priority    int64  `json:"priority"`
+	AutoBan     int64  `json:"auto_ban"`
 }
 
 type channelCooldownLogRow struct {
@@ -723,18 +727,22 @@ func (s *ChannelCooldownService) ListChannels(ctx context.Context, keyword strin
 		limit = 1000
 	}
 	groupCol := "`group`"
+	idTextExpr := "CAST(id AS CHAR)"
 	if s.appDB.IsPG {
 		groupCol = `"group"`
+		idTextExpr = "CAST(id AS TEXT)"
 	}
 	where := "1=1"
 	args := []interface{}{}
 	if keyword = strings.TrimSpace(keyword); keyword != "" {
-		where = "(name LIKE ? OR tag LIKE ?)"
-		args = append(args, "%"+keyword+"%", "%"+keyword+"%")
+		where = fmt.Sprintf("(%s LIKE ? OR name LIKE ? OR tag LIKE ? OR base_url LIKE ? OR models LIKE ? OR %s LIKE ?)", idTextExpr, groupCol)
+		like := "%" + keyword + "%"
+		args = append(args, like, like, like, like, like, like)
 	}
 	args = append(args, limit)
 	query := s.appDB.RebindQuery(fmt.Sprintf(`SELECT id, COALESCE(name,'') as name, COALESCE(type,0) as type, COALESCE(status,0) as status,
-		COALESCE(tag,'') as tag, COALESCE(%s,'') as channel_group, COALESCE(priority,0) as priority, COALESCE(auto_ban,0) as auto_ban
+		COALESCE(tag,'') as tag, COALESCE(%s,'') as channel_group, COALESCE(base_url,'') as base_url, COALESCE(models,'') as models,
+		COALESCE(priority,0) as priority, COALESCE(auto_ban,0) as auto_ban
 		FROM channels WHERE %s ORDER BY id DESC LIMIT ?`, groupCol, where))
 	rows, err := s.appDB.QueryWithTimeout(15*time.Second, query, args...)
 	if err != nil {
@@ -742,15 +750,21 @@ func (s *ChannelCooldownService) ListChannels(ctx context.Context, keyword strin
 	}
 	channels := make([]ChannelCooldownChannel, 0, len(rows))
 	for _, row := range rows {
+		channelType := cooldownToInt64(row["type"])
+		channelStatus := cooldownToInt64(row["status"])
 		channels = append(channels, ChannelCooldownChannel{
-			ID:       cooldownToInt64(row["id"]),
-			Name:     cooldownToString(row["name"]),
-			Type:     cooldownToInt64(row["type"]),
-			Status:   cooldownToInt64(row["status"]),
-			Tag:      cooldownToString(row["tag"]),
-			Group:    cooldownToString(row["channel_group"]),
-			Priority: cooldownToInt64(row["priority"]),
-			AutoBan:  cooldownToInt64(row["auto_ban"]),
+			ID:          cooldownToInt64(row["id"]),
+			Name:        cooldownToString(row["name"]),
+			Type:        channelType,
+			TypeLabel:   channelCooldownTypeLabel(channelType),
+			Status:      channelStatus,
+			StatusLabel: channelCooldownStatusLabel(channelStatus),
+			Tag:         cooldownToString(row["tag"]),
+			Group:       cooldownToString(row["channel_group"]),
+			BaseURL:     cooldownToString(row["base_url"]),
+			Models:      cooldownToString(row["models"]),
+			Priority:    cooldownToInt64(row["priority"]),
+			AutoBan:     cooldownToInt64(row["auto_ban"]),
 		})
 	}
 	return channels, nil
@@ -1814,6 +1828,84 @@ func maxCooldownInt64(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+func channelCooldownStatusLabel(status int64) string {
+	switch status {
+	case 1:
+		return "启用"
+	case 2:
+		return "禁止"
+	case 3:
+		return "冷却中"
+	default:
+		return fmt.Sprintf("状态 %d", status)
+	}
+}
+
+var channelCooldownTypeNames = map[int64]string{
+	0:  "Unknown",
+	1:  "OpenAI",
+	2:  "Midjourney",
+	3:  "Azure",
+	4:  "Ollama",
+	5:  "MidjourneyPlus",
+	6:  "OpenAIMax",
+	7:  "OhMyGPT",
+	8:  "Custom",
+	9:  "AILS",
+	10: "AIProxy",
+	11: "PaLM",
+	12: "API2GPT",
+	13: "AIGC2D",
+	14: "Anthropic",
+	15: "Baidu",
+	16: "Zhipu",
+	17: "Ali",
+	18: "Xunfei",
+	19: "360",
+	20: "OpenRouter",
+	21: "AIProxyLibrary",
+	22: "FastGPT",
+	23: "Tencent",
+	24: "Gemini",
+	25: "Moonshot",
+	26: "ZhipuV4",
+	27: "Perplexity",
+	31: "LingYiWanWu",
+	33: "AWS",
+	34: "Cohere",
+	35: "MiniMax",
+	36: "SunoAPI",
+	37: "Dify",
+	38: "Jina",
+	39: "Cloudflare",
+	40: "SiliconFlow",
+	41: "VertexAI",
+	42: "Mistral",
+	43: "DeepSeek",
+	44: "MokaAI",
+	45: "VolcEngine",
+	46: "BaiduV2",
+	47: "Xinference",
+	48: "xAI",
+	49: "Coze",
+	50: "Kling",
+	51: "Jimeng",
+	52: "Vidu",
+	53: "Submodel",
+	54: "DoubaoVideo",
+	55: "Sora",
+	56: "Replicate",
+	57: "ChatGPT Subscription (Codex)",
+	58: "Advanced Custom",
+}
+
+func channelCooldownTypeLabel(channelType int64) string {
+	if name, ok := channelCooldownTypeNames[channelType]; ok {
+		return name
+	}
+	return fmt.Sprintf("类型 %d", channelType)
 }
 
 func cooldownToString(v interface{}) string {

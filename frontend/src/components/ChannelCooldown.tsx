@@ -2,6 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Clock, PauseCircle, Play, RefreshCw, Snowflake, TimerReset } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { apiFetch, createAuthHeaders } from '../lib/api'
+import {
+  buildChannelCooldownFilterOptions,
+  channelCooldownStatusLabel,
+  channelCooldownTypeLabel,
+  filterChannelCooldownCandidates,
+  type ChannelCooldownCandidateFilters,
+} from '../lib/channelCooldownFilters'
 import { useToast } from './Toast'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, Select, Tabs, TabsContent, TabsList, TabsTrigger } from './ui'
 
@@ -36,9 +43,13 @@ interface Channel {
   id: number
   name: string
   type: number
+  type_label?: string
   status: number
+  status_label?: string
   tag: string
   group: string
+  base_url?: string
+  models?: string
   priority: number
   auto_ban: number
 }
@@ -144,6 +155,8 @@ export function ChannelCooldown() {
   const [lastScan, setLastScan] = useState<ScanResult | null>(null)
   const [manualCooldownSeconds, setManualCooldownSeconds] = useState(600)
   const [manualCooldownReason, setManualCooldownReason] = useState('manual maintenance')
+  const [candidateSearch, setCandidateSearch] = useState('')
+  const [candidateFilters, setCandidateFilters] = useState<ChannelCooldownCandidateFilters>({})
 
   const authHeaders = useMemo(() => createAuthHeaders(token), [token])
 
@@ -168,7 +181,7 @@ export function ChannelCooldown() {
       const [settingsResp, rulesResp, channelsResp, statesResp, eventsResp] = await Promise.all([
         request('/api/channel-cooldown/settings'),
         request('/api/channel-cooldown/rules?page_size=200'),
-        request('/api/channel-cooldown/channels?limit=500'),
+        request('/api/channel-cooldown/channels?limit=1000'),
         request('/api/channel-cooldown/state?status=pending&page_size=100'),
         request('/api/channel-cooldown/events?page_size=50'),
       ])
@@ -309,6 +322,22 @@ export function ChannelCooldown() {
     } catch (error) {
       showToast('error', error instanceof Error ? error.message : '手动冷却失败')
     }
+  }
+
+  const candidateFilterOptions = useMemo(() => buildChannelCooldownFilterOptions(channels), [channels])
+  const filteredChannels = useMemo(
+    () => filterChannelCooldownCandidates(channels, { ...candidateFilters, search: candidateSearch }),
+    [candidateFilters, candidateSearch, channels],
+  )
+  const hasCandidateFilters = Boolean(
+    candidateSearch.trim() ||
+    candidateFilters.tag ||
+    candidateFilters.group ||
+    candidateFilters.status ||
+    candidateFilters.type,
+  )
+  const setCandidateFilter = (key: keyof ChannelCooldownCandidateFilters, value: string) => {
+    setCandidateFilters(prev => ({ ...prev, [key]: value || undefined }))
   }
 
   return (
@@ -468,24 +497,107 @@ export function ChannelCooldown() {
       </Tabs>
 
       <Card>
-        <CardHeader><CardTitle>渠道候选</CardTitle></CardHeader>
+        <CardHeader>
+          <CardTitle className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <span>渠道候选</span>
+            <span className="text-xs font-normal text-muted-foreground">显示 {filteredChannels.length} / {channels.length}</span>
+          </CardTitle>
+        </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <div className="grid gap-3 md:grid-cols-3">
             <label className="space-y-1">手动冷却时长（秒）<Input type="number" value={manualCooldownSeconds} onChange={e => setManualCooldownSeconds(Number(e.target.value))} /></label>
             <label className="space-y-1 md:col-span-2">手动冷却原因<Input value={manualCooldownReason} onChange={e => setManualCooldownReason(e.target.value)} /></label>
           </div>
-          <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
-            {channels.slice(0, 12).map(channel => (
-              <div key={channel.id} className="rounded border p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate">#{channel.id} {channel.name}</span>
-                  <Badge variant={channel.status === 1 ? 'success' : channel.status === 2 ? 'secondary' : 'warning'}>status={channel.status}</Badge>
-                </div>
-                <Button size="sm" variant="outline" disabled={channel.status !== 1} onClick={() => void cooldownChannel(channel.id)}>
-                  <Snowflake className="h-4 w-4 mr-1" />手动冷却
+          <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-6">
+            <label className="space-y-1 md:col-span-2 xl:col-span-1">
+              搜索渠道
+              <Input value={candidateSearch} onChange={e => setCandidateSearch(e.target.value)} placeholder="ID / 名称 / 地址 / 模型 / 标签" />
+            </label>
+            {candidateFilterOptions.tags.length > 0 && (
+              <label className="space-y-1">
+                标签
+                <Select value={candidateFilters.tag || ''} onChange={e => setCandidateFilter('tag', e.target.value)}>
+                  <option value="">全部标签</option>
+                  {candidateFilterOptions.tags.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </Select>
+              </label>
+            )}
+            {candidateFilterOptions.groups.length > 0 && (
+              <label className="space-y-1">
+                分组
+                <Select value={candidateFilters.group || ''} onChange={e => setCandidateFilter('group', e.target.value)}>
+                  <option value="">全部分组</option>
+                  {candidateFilterOptions.groups.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </Select>
+              </label>
+            )}
+            {candidateFilterOptions.statuses.length > 0 && (
+              <label className="space-y-1">
+                状态
+                <Select value={candidateFilters.status || ''} onChange={e => setCandidateFilter('status', e.target.value)}>
+                  <option value="">全部状态</option>
+                  {candidateFilterOptions.statuses.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </Select>
+              </label>
+            )}
+            {candidateFilterOptions.types.length > 0 && (
+              <label className="space-y-1">
+                类型
+                <Select value={candidateFilters.type || ''} onChange={e => setCandidateFilter('type', e.target.value)}>
+                  <option value="">全部类型</option>
+                  {candidateFilterOptions.types.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </Select>
+              </label>
+            )}
+            {hasCandidateFilters && (
+              <div className="flex items-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => {
+                    setCandidateSearch('')
+                    setCandidateFilters({})
+                  }}
+                >
+                  清空筛选
                 </Button>
               </div>
-            ))}
+            )}
+          </div>
+          <div className="max-h-[560px] overflow-y-auto pr-1">
+            <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
+              {filteredChannels.map(channel => (
+                <div key={channel.id} className="rounded border p-3 space-y-2 bg-card/60">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate">#{channel.id} {channel.name}</span>
+                    <Badge variant={channel.status === 1 ? 'success' : channel.status === 2 ? 'secondary' : 'warning'}>{channelCooldownStatusLabel(channel)}</Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-1 text-xs text-muted-foreground">
+                    <Badge variant="outline">类型：{channelCooldownTypeLabel(channel)}</Badge>
+                    {channel.group && <Badge variant="outline">分组：{channel.group}</Badge>}
+                    {channel.tag && <Badge variant="outline">标签：{channel.tag}</Badge>}
+                  </div>
+                  {(channel.base_url || channel.models) && (
+                    <div className="space-y-1 text-xs text-muted-foreground">
+                      {channel.base_url && <div className="truncate">地址：{channel.base_url}</div>}
+                      {channel.models && <div className="truncate">模型：{channel.models}</div>}
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-muted-foreground">优先级 {channel.priority || 0} · AutoBan {channel.auto_ban || 0}</span>
+                    <Button size="sm" variant="outline" disabled={channel.status !== 1} onClick={() => void cooldownChannel(channel.id)}>
+                      <Snowflake className="h-4 w-4 mr-1" />手动冷却
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              {filteredChannels.length === 0 && (
+                <div className="rounded border border-dashed p-6 text-center text-muted-foreground md:col-span-2 lg:col-span-3">
+                  没有符合筛选条件的渠道。
+                </div>
+              )}
+            </div>
           </div>
         </CardContent>
       </Card>

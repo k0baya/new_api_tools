@@ -18,6 +18,8 @@ func setupChannelCooldownTest(t *testing.T) *ChannelCooldownService {
 			id INTEGER PRIMARY KEY,
 			type INTEGER DEFAULT 0,
 			name TEXT,
+			base_url TEXT DEFAULT '',
+			models TEXT DEFAULT '',
 			status INTEGER,
 			"group" TEXT DEFAULT 'default',
 			priority INTEGER DEFAULT 0,
@@ -50,6 +52,40 @@ func setupChannelCooldownTest(t *testing.T) *ChannelCooldownService {
 		);
 	`)
 	return NewChannelCooldownService()
+}
+
+func TestChannelCooldownListChannelsIncludesCandidateMetadata(t *testing.T) {
+	ctx := context.Background()
+	svc := setupChannelCooldownTest(t)
+	appDB := svc.appDB.DB
+
+	appDB.MustExec(`INSERT INTO channels (id, type, name, base_url, models, status, "group", priority, auto_ban, tag) VALUES
+		(53, 1, 'https://8yes.cc - Pro', 'https://8yes.cc', 'gpt-4o,gpt-4.1', 1, 'pro', 10, 1, 'premium'),
+		(28, 14, 'anthropic backup', 'https://claude.example.com', 'claude-sonnet-4', 2, 'claude', 5, 0, 'backup')`)
+
+	channels, err := svc.ListChannels(ctx, "8yes", 20)
+	if err != nil {
+		t.Fatalf("ListChannels: %v", err)
+	}
+	if len(channels) != 1 {
+		t.Fatalf("channels = %d, want 1: %#v", len(channels), channels)
+	}
+	got := channels[0]
+	if got.ID != 53 {
+		t.Fatalf("channel id = %d, want 53", got.ID)
+	}
+	if got.BaseURL != "https://8yes.cc" {
+		t.Fatalf("base_url = %q, want https://8yes.cc", got.BaseURL)
+	}
+	if got.Models != "gpt-4o,gpt-4.1" {
+		t.Fatalf("models = %q, want gpt-4o,gpt-4.1", got.Models)
+	}
+	if got.TypeLabel != "OpenAI" {
+		t.Fatalf("type_label = %q, want OpenAI", got.TypeLabel)
+	}
+	if got.StatusLabel != "启用" {
+		t.Fatalf("status_label = %q, want 启用", got.StatusLabel)
+	}
 }
 
 func TestChannelCooldownStatusCodeExpression(t *testing.T) {
