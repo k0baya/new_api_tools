@@ -127,6 +127,29 @@ export function filterChannelCooldownCandidates(
   })
 }
 
+export function selectedChannelIDsToCSV(ids: Iterable<number>) {
+  return sortedUniqueIDs(ids).join(',')
+}
+
+export function mergeSelectedChannelIDs(
+  currentIDs: Iterable<number>,
+  channels: Pick<ChannelCooldownFilterChannel, 'id'>[],
+) {
+  return sortedUniqueIDs([...currentIDs, ...channels.map(channel => channel.id)])
+}
+
+export function partitionManualCooldownChannels(
+  channels: ChannelCooldownFilterChannel[],
+  selectedIDs: Iterable<number>,
+) {
+  const selected = new Set(selectedIDs)
+  const selectedChannels = channels.filter(channel => selected.has(channel.id))
+  return {
+    enabled: selectedChannels.filter(channel => channel.status === 1),
+    skipped: selectedChannels.filter(channel => channel.status !== 1),
+  }
+}
+
 function channelSearchText(channel: ChannelCooldownFilterChannel) {
   return normalize([
     channel.id,
@@ -144,6 +167,13 @@ function channelSearchText(channel: ChannelCooldownFilterChannel) {
 
 function normalize(value: unknown) {
   return String(value || '').trim().toLowerCase()
+}
+
+function sortedUniqueIDs(ids: Iterable<number>) {
+  return Array.from(new Set(Array.from(ids)
+    .map(id => Number(id))
+    .filter(id => Number.isFinite(id) && id > 0)))
+    .sort((a, b) => a - b)
 }
 
 function stringOptions(values: string[]) {

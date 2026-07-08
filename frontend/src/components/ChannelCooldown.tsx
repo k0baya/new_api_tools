@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Clock, PauseCircle, Play, RefreshCw, Snowflake, TimerReset } from 'lucide-react'
+import { AlertTriangle, Copy, Clock, PauseCircle, Play, RefreshCw, Snowflake, TimerReset, X } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { apiFetch, createAuthHeaders } from '../lib/api'
 import {
@@ -7,8 +7,12 @@ import {
   channelCooldownStatusLabel,
   channelCooldownTypeLabel,
   filterChannelCooldownCandidates,
+  mergeSelectedChannelIDs,
+  partitionManualCooldownChannels,
+  selectedChannelIDsToCSV,
   type ChannelCooldownCandidateFilters,
 } from '../lib/channelCooldownFilters'
+import { cn } from '../lib/utils'
 import { useToast } from './Toast'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, Select, Tabs, TabsContent, TabsList, TabsTrigger } from './ui'
 
@@ -157,6 +161,8 @@ export function ChannelCooldown() {
   const [manualCooldownReason, setManualCooldownReason] = useState('manual maintenance')
   const [candidateSearch, setCandidateSearch] = useState('')
   const [candidateFilters, setCandidateFilters] = useState<ChannelCooldownCandidateFilters>({})
+  const [selectedChannelIDs, setSelectedChannelIDs] = useState<Set<number>>(() => new Set())
+  const [bulkCooling, setBulkCooling] = useState(false)
 
   const authHeaders = useMemo(() => createAuthHeaders(token), [token])
 
@@ -200,6 +206,15 @@ export function ChannelCooldown() {
   useEffect(() => {
     void refreshAll()
   }, [refreshAll])
+
+  useEffect(() => {
+    const availableIDs = new Set(channels.map(channel => channel.id))
+    setSelectedChannelIDs(prev => {
+      if (prev.size === 0) return prev
+      const nextIDs = new Set(Array.from(prev).filter(id => availableIDs.has(id)))
+      return nextIDs.size === prev.size ? prev : nextIDs
+    })
+  }, [channels])
 
   const saveSettings = async () => {
     setSaving(true)
@@ -324,6 +339,100 @@ export function ChannelCooldown() {
     }
   }
 
+  const toggleChannelSelection = (channelID: number) => {
+    setSelectedChannelIDs(prev => {
+      const next = new Set(prev)
+      if (next.has(channelID)) {
+        next.delete(channelID)
+      } else {
+        next.add(channelID)
+      }
+      return next
+    })
+  }
+
+  const selectAllFilteredChannels = () => {
+    if (filteredChannels.length === 0) return
+    setSelectedChannelIDs(prev => new Set(mergeSelectedChannelIDs(prev, filteredChannels)))
+  }
+
+  const clearSelectedChannels = () => {
+    setSelectedChannelIDs(new Set())
+  }
+
+  const copySelectedChannelIDs = async () => {
+    if (!selectedChannelIDsText) {
+      showToast('info', '请先选择渠道')
+      return
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(selectedChannelIDsText)
+      } else {
+        const textarea = document.createElement('textarea')
+        textarea.value = selectedChannelIDsText
+        textarea.setAttribute('readonly', '')
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        document.execCommand('copy')
+        document.body.removeChild(textarea)
+      }
+      showToast('success', `已复制 ${selectedChannelIDs.size} 个渠道 ID`)
+    } catch (error) {
+      showToast('error', error instanceof Error ? error.message : '复制失败')
+    }
+  }
+
+  const bulkCooldownSelectedChannels = async () => {
+    if (bulkCooling) return
+    if (bulkCooldownTargets.enabled.length === 0) {
+      showToast('info', bulkCooldownTargets.skipped.length > 0 ? '所选渠道均非启用状态，已跳过' : '请先选择渠道')
+      return
+    }
+    const cooldownSeconds = Number(manualCooldownSeconds || 600)
+    const reason = manualCooldownReason || 'manual maintenance'
+    const skippedText = bulkCooldownTargets.skipped.length > 0 ? `；将跳过 ${bulkCooldownTargets.skipped.length} 个非启用渠道` : ''
+    if (!confirm(`确认将 ${bulkCooldownTargets.enabled.length} 个启用渠道手动冷却 ${cooldownSeconds} 秒${skippedText}？\n原因：${reason}`)) {
+      return
+    }
+
+    setBulkCooling(true)
+    const successIDs: number[] = []
+    const failed: Array<{ id: number; message: string }> = []
+    try {
+      for (const channel of bulkCooldownTargets.enabled) {
+        try {
+          await request(`/api/channel-cooldown/channels/${channel.id}/cooldown`, {
+            method: 'POST',
+            body: JSON.stringify({
+              cooldown_seconds: cooldownSeconds,
+              reason,
+            }),
+          })
+          successIDs.push(channel.id)
+        } catch (error) {
+          failed.push({
+            id: channel.id,
+            message: error instanceof Error ? error.message : '请求失败',
+          })
+        }
+      }
+      setSelectedChannelIDs(prev => {
+        const next = new Set(prev)
+        successIDs.forEach(id => next.delete(id))
+        return next
+      })
+      const failText = failed.length > 0 ? `，失败 ${failed.length} 个（${failed.map(item => `#${item.id}`).join(', ')}）` : ''
+      const message = `批量冷却完成：成功 ${successIDs.length} 个，跳过 ${bulkCooldownTargets.skipped.length} 个${failText}`
+      showToast(failed.length > 0 ? 'error' : 'success', message)
+      await refreshAll()
+    } finally {
+      setBulkCooling(false)
+    }
+  }
+
   const candidateFilterOptions = useMemo(() => buildChannelCooldownFilterOptions(channels), [channels])
   const filteredChannels = useMemo(
     () => filterChannelCooldownCandidates(channels, { ...candidateFilters, search: candidateSearch }),
@@ -339,9 +448,19 @@ export function ChannelCooldown() {
   const setCandidateFilter = (key: keyof ChannelCooldownCandidateFilters, value: string) => {
     setCandidateFilters(prev => ({ ...prev, [key]: value || undefined }))
   }
+  const selectedChannelIDsText = useMemo(() => selectedChannelIDsToCSV(selectedChannelIDs), [selectedChannelIDs])
+  const selectedFilteredCount = useMemo(
+    () => filteredChannels.filter(channel => selectedChannelIDs.has(channel.id)).length,
+    [filteredChannels, selectedChannelIDs],
+  )
+  const bulkCooldownTargets = useMemo(
+    () => partitionManualCooldownChannels(channels, selectedChannelIDs),
+    [channels, selectedChannelIDs],
+  )
+  const allFilteredChannelsSelected = filteredChannels.length > 0 && selectedFilteredCount === filteredChannels.length
 
   return (
-    <div className="space-y-6">
+    <div className={cn('space-y-6', selectedChannelIDs.size > 0 && 'pb-28')}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold tracking-tight flex items-center gap-2">
@@ -567,13 +686,28 @@ export function ChannelCooldown() {
           </div>
           <div className="max-h-[560px] overflow-y-auto pr-1">
             <div className="grid gap-2 md:grid-cols-2 lg:grid-cols-3">
-              {filteredChannels.map(channel => (
-                <div key={channel.id} className="rounded border p-3 space-y-2 bg-card/60">
+              {filteredChannels.map(channel => {
+                const isSelected = selectedChannelIDs.has(channel.id)
+                return (
+                <div
+                  key={channel.id}
+                  className={cn(
+                    'rounded border p-3 space-y-2 bg-card/60 transition-colors',
+                    isSelected && 'border-primary/40 border-l-4 border-l-primary bg-primary/5 shadow-sm',
+                  )}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">#{channel.id} {channel.name}</span>
-                    <Badge variant={channel.status === 1 ? 'success' : channel.status === 2 ? 'secondary' : 'warning'}>{channelCooldownStatusLabel(channel)}</Badge>
+                    <span className="truncate font-medium">#{channel.id} {channel.name}</span>
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 shrink-0 rounded border-input accent-primary"
+                      checked={isSelected}
+                      onChange={() => toggleChannelSelection(channel.id)}
+                      aria-label={`选择渠道 #${channel.id} ${channel.name}`}
+                    />
                   </div>
                   <div className="flex flex-wrap gap-1 text-xs text-muted-foreground">
+                    <Badge variant={channel.status === 1 ? 'success' : channel.status === 2 ? 'secondary' : 'warning'}>{channelCooldownStatusLabel(channel)}</Badge>
                     <Badge variant="outline">类型：{channelCooldownTypeLabel(channel)}</Badge>
                     {channel.group && <Badge variant="outline">分组：{channel.group}</Badge>}
                     {channel.tag && <Badge variant="outline">标签：{channel.tag}</Badge>}
@@ -591,7 +725,7 @@ export function ChannelCooldown() {
                     </Button>
                   </div>
                 </div>
-              ))}
+              )})}
               {filteredChannels.length === 0 && (
                 <div className="rounded border border-dashed p-6 text-center text-muted-foreground md:col-span-2 lg:col-span-3">
                   没有符合筛选条件的渠道。
@@ -601,6 +735,33 @@ export function ChannelCooldown() {
           </div>
         </CardContent>
       </Card>
+
+      {selectedChannelIDs.size > 0 && (
+        <div className="fixed inset-x-0 bottom-4 z-40 px-4">
+          <div className="mx-auto flex max-w-4xl flex-col gap-3 rounded-xl border bg-background/95 p-3 shadow-lg backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="text-sm font-medium">已选 {selectedChannelIDs.size} / {channels.length} 个渠道</div>
+              <div className="text-xs text-muted-foreground">
+                当前结果已选 {selectedFilteredCount} / {filteredChannels.length}；可冷却 {bulkCooldownTargets.enabled.length}，跳过 {bulkCooldownTargets.skipped.length}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="outline" onClick={selectAllFilteredChannels} disabled={filteredChannels.length === 0 || allFilteredChannelsSelected}>
+                全选当前结果
+              </Button>
+              <Button size="sm" variant="outline" onClick={clearSelectedChannels}>
+                <X className="mr-1 h-4 w-4" />清空
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => void copySelectedChannelIDs()}>
+                <Copy className="mr-1 h-4 w-4" />复制 ID
+              </Button>
+              <Button size="sm" onClick={() => void bulkCooldownSelectedChannels()} disabled={bulkCooling || bulkCooldownTargets.enabled.length === 0}>
+                <Snowflake className="mr-1 h-4 w-4" />{bulkCooling ? '冷却中...' : '批量冷却'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

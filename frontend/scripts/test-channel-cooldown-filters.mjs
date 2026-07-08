@@ -22,6 +22,9 @@ vm.runInNewContext(outputText, {
 const {
   buildChannelCooldownFilterOptions,
   filterChannelCooldownCandidates,
+  mergeSelectedChannelIDs,
+  partitionManualCooldownChannels,
+  selectedChannelIDsToCSV,
 } = module.exports
 
 const channels = [
@@ -94,6 +97,25 @@ assert.deepEqual(
   filterChannelCooldownCandidates([{ ...channels[0], tag: 'premium', group: 'pro', status: 1, type: 1 }], {}).length,
   1,
   'single-option datasets still return candidates',
+)
+
+assert.equal(
+  selectedChannelIDsToCSV(new Set([53, 12, 28, 28])),
+  '12,28,53',
+  'selected channel IDs should be de-duplicated and copied in ascending order',
+)
+assert.deepEqual(
+  plain(mergeSelectedChannelIDs(new Set([53]), [channels[1], channels[2]])),
+  [12, 28, 53],
+  'select all current result should merge with existing selections and sort IDs',
+)
+assert.deepEqual(
+  plain(partitionManualCooldownChannels(channels, new Set([12, 28, 53]))),
+  {
+    enabled: [channels[0]],
+    skipped: [channels[1], channels[2]],
+  },
+  'batch manual cooldown should only act on enabled channels and skip disabled/cooling candidates',
 )
 
 function plain(value) {
