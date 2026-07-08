@@ -2,7 +2,7 @@
 
 Date: 2026-07-08
 Branch: `dev-channels-cooldown`
-Scope: local implementation and validation only. This change has **not** been pushed to the production server and has **not** been production-deployed.
+Scope: implemented and validated locally, then synced to the production server's source tree for server-side Codex handoff. This change has **not** been production-deployed or production-tested yet.
 
 ## What changed
 
