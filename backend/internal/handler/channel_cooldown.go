@@ -25,6 +25,7 @@ func RegisterChannelCooldownRoutes(r *gin.RouterGroup) {
 		g.GET("/state", ListChannelCooldownState)
 		g.GET("/events", ListChannelCooldownEvents)
 		g.POST("/scan", ScanChannelCooldown)
+		g.POST("/log-source/confirm", ConfirmChannelCooldownLogSource)
 		g.POST("/channels/:id/cooldown", ManualChannelCooldown)
 		g.POST("/channels/:id/restore", ManualChannelCooldownRestore)
 	}
@@ -160,10 +161,35 @@ func ListChannelCooldownEvents(c *gin.Context) {
 func ScanChannelCooldown(c *gin.Context) {
 	data, err := service.NewChannelCooldownService().ScanOnce(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusBadRequest, models.ErrorResp("CHANNEL_COOLDOWN_SCAN_ERROR", err.Error(), ""))
+		status := http.StatusBadRequest
+		if errors.Is(err, service.ErrChannelCooldownBusy) || errors.Is(err, service.ErrChannelCooldownConflict) {
+			status = http.StatusConflict
+		} else if errors.Is(err, service.ErrChannelCooldownLogSourceUnavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		c.JSON(status, models.ErrorResp("CHANNEL_COOLDOWN_SCAN_ERROR", err.Error(), ""))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data})
+}
+
+func ConfirmChannelCooldownLogSource(c *gin.Context) {
+	data, err := service.NewChannelCooldownService().ConfirmLegacyLogSource(c.Request.Context())
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, service.ErrChannelCooldownBusy) || errors.Is(err, service.ErrChannelCooldownConflict) {
+			status = http.StatusConflict
+		} else if errors.Is(err, service.ErrChannelCooldownLogSourceUnavailable) {
+			status = http.StatusServiceUnavailable
+		}
+		c.JSON(status, models.ErrorResp("CHANNEL_COOLDOWN_LOG_SOURCE_CONFIRM_ERROR", err.Error(), ""))
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    data,
+		"message": "日志源身份已确认并绑定，未扫描日志",
+	})
 }
 
 func ManualChannelCooldown(c *gin.Context) {
@@ -178,7 +204,11 @@ func ManualChannelCooldown(c *gin.Context) {
 	}
 	data, err := service.NewChannelCooldownService().ManualCooldown(c.Request.Context(), id, input)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, models.ErrorResp("CHANNEL_COOLDOWN_MANUAL_ERROR", err.Error(), ""))
+		status := http.StatusBadRequest
+		if errors.Is(err, service.ErrChannelCooldownBusy) || errors.Is(err, service.ErrChannelCooldownConflict) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, models.ErrorResp("CHANNEL_COOLDOWN_MANUAL_ERROR", err.Error(), ""))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": data, "message": "渠道已进入冷却"})
@@ -196,10 +226,18 @@ func ManualChannelCooldownRestore(c *gin.Context) {
 	}
 	data, err := service.NewChannelCooldownService().ManualRestore(c.Request.Context(), id, input)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, models.ErrorResp("CHANNEL_COOLDOWN_RESTORE_ERROR", err.Error(), ""))
+		status := http.StatusBadRequest
+		if errors.Is(err, service.ErrChannelCooldownBusy) || errors.Is(err, service.ErrChannelCooldownConflict) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, models.ErrorResp("CHANNEL_COOLDOWN_RESTORE_ERROR", err.Error(), ""))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": data, "message": "渠道已恢复"})
+	message := "渠道已恢复"
+	if data.RestoreStatus == "skipped" {
+		message = "渠道冷却记录已确认并关闭，未修改 NewAPI"
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": data, "message": message})
 }
 
 func channelCooldownIDParam(c *gin.Context, name string) (int64, bool) {

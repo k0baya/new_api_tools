@@ -38,6 +38,9 @@ type Config struct {
 	// 为空时日志库 == 主库（行为与上游一致，完全向后兼容）。
 	LogSQLDSN         string         `json:"log_sql_dsn"`
 	LogDatabaseEngine DatabaseEngine `json:"log_database_engine"`
+	// One-time acknowledgement for binding a legacy cooldown cursor that predates
+	// persisted log-source identities. It must remain false for normal operation.
+	ChannelCooldownConfirmLegacyLogSource bool `json:"channel_cooldown_confirm_legacy_log_source"`
 
 	// Redis
 	RedisConnString string `json:"redis_conn_string"`
@@ -82,6 +85,9 @@ func Load() *Config {
 
 		// Log database (optional, see field doc). Empty → falls back to main DB.
 		LogSQLDSN: getEnvStr("LOG_SQL_DSN", ""),
+		ChannelCooldownConfirmLegacyLogSource: getEnvBool(
+			"CHANNEL_COOLDOWN_CONFIRM_LEGACY_LOG_SOURCE", false,
+		),
 
 		// Redis
 		RedisConnString: getEnvStr("REDIS_CONN_STRING", ""),

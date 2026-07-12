@@ -91,6 +91,14 @@ interface ScanResult {
   cooldowns_started: number
   cooldowns_extended: number
   skipped: number
+  queued?: number
+  deduped?: number
+  stale?: number
+  expired?: number
+  retryable?: number
+  needs_manual?: number
+  reconciled?: number
+  failed?: number
   last_log_id: number
 }
 
@@ -188,7 +196,7 @@ export function ChannelCooldown() {
         request('/api/channel-cooldown/settings'),
         request('/api/channel-cooldown/rules?page_size=200'),
         request('/api/channel-cooldown/channels?limit=1000'),
-        request('/api/channel-cooldown/state?status=pending&page_size=100'),
+        request('/api/channel-cooldown/state?status=pending,restoring,needs_manual&page_size=100'),
         request('/api/channel-cooldown/events?page_size=50'),
       ])
       setSettings(settingsResp.data)
@@ -301,7 +309,13 @@ export function ChannelCooldown() {
     try {
       const resp = await request('/api/channel-cooldown/scan', { method: 'POST' })
       setLastScan(resp.data)
-      showToast('success', `扫描完成：命中 ${resp.data.matched} 次，新增冷却 ${resp.data.cooldowns_started} 个`)
+      const extra = [
+        resp.data.queued ? `入队 ${resp.data.queued}` : '',
+        resp.data.retryable ? `待重试 ${resp.data.retryable}` : '',
+        resp.data.needs_manual ? `需人工 ${resp.data.needs_manual}` : '',
+        resp.data.reconciled ? `已对账 ${resp.data.reconciled}` : '',
+      ].filter(Boolean).join('，')
+      showToast(resp.data.needs_manual ? 'error' : 'success', `扫描完成：命中 ${resp.data.matched} 次，新增冷却 ${resp.data.cooldowns_started} 个${extra ? `，${extra}` : ''}`)
       await refreshAll()
     } catch (error) {
       showToast('error', error instanceof Error ? error.message : '扫描失败')
@@ -310,13 +324,19 @@ export function ChannelCooldown() {
     }
   }
 
-  const restoreChannel = async (channelID: number) => {
+  const restoreChannel = async (item: CooldownState, force = item.restore_status === 'needs_manual') => {
+    if (force) {
+      const message = item.restore_status === 'needs_manual'
+        ? `渠道 #${item.channel_id} 已进入 needs_manual。请先在 NewAPI 人工核对渠道及 abilities 状态；确认后再执行强制收敛。继续？`
+        : `仅当渠道 #${item.channel_id} 已被人工禁用、删除，或你已完成 NewAPI 状态核对时，才应确认关闭/强制收敛该记录。继续？`
+      if (!confirm(message)) return
+    }
     try {
-      await request(`/api/channel-cooldown/channels/${channelID}/restore`, {
+      const resp = await request(`/api/channel-cooldown/channels/${item.channel_id}/restore`, {
         method: 'POST',
-        body: JSON.stringify({ force: false }),
+        body: JSON.stringify({ force }),
       })
-      showToast('success', '渠道已恢复')
+      showToast('success', resp.data?.restore_status === 'skipped' ? '冷却记录已确认关闭，未修改 NewAPI' : force ? '人工强制收敛已完成' : '渠道已恢复')
       await refreshAll()
     } catch (error) {
       showToast('error', error instanceof Error ? error.message : '恢复失败')
@@ -473,7 +493,7 @@ export function ChannelCooldown() {
           <Button variant="outline" onClick={() => void refreshAll()} disabled={loading}>
             <RefreshCw className="h-4 w-4 mr-2" />刷新
           </Button>
-          <Button onClick={runScan} disabled={scanning}>
+          <Button onClick={runScan} disabled={scanning || !settings.enabled} title={!settings.enabled ? '请先开启新日志摄取' : undefined}>
             <Play className="h-4 w-4 mr-2" />手动扫描
           </Button>
         </div>
@@ -483,7 +503,7 @@ export function ChannelCooldown() {
         <CardContent className="pt-4 flex gap-3 text-sm text-amber-700 dark:text-amber-300">
           <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
           <div>
-            渠道冷却采用旁路日志扫描模式，会有扫描间隔和 NewAPI 渠道缓存同步延迟。它不会改变 NewAPI 请求超时配置；超时阈值只匹配流式日志的首字延迟（logs.other.frt），连续空回复只支持 0-3 次严格连续判断，命中规则后临时写库禁用渠道。
+            渠道冷却采用旁路日志扫描模式，会有扫描间隔和 NewAPI 渠道缓存同步延迟。总开关只控制是否摄取新的 NewAPI 日志；关闭后后台仍会恢复已到期状态，并继续重试或收敛已经持久化接受的手动/扫描动作。它不会改变 NewAPI 请求超时配置；超时阈值只匹配流式日志的首字延迟（logs.other.frt），连续空回复只支持 0-3 次严格连续判断，命中规则后临时写库禁用渠道。
           </div>
         </CardContent>
       </Card>
@@ -498,10 +518,10 @@ export function ChannelCooldown() {
 
         <TabsContent value="overview" className="space-y-4">
           <div className="grid gap-4 md:grid-cols-4">
-            <Card><CardHeader><CardTitle className="text-sm">总开关</CardTitle></CardHeader><CardContent><Badge variant={settings.enabled ? 'success' : 'secondary'}>{settings.enabled ? '已启用' : '未启用'}</Badge></CardContent></Card>
+            <Card><CardHeader><CardTitle className="text-sm">新日志摄取</CardTitle></CardHeader><CardContent><Badge variant={settings.enabled ? 'success' : 'secondary'}>{settings.enabled ? '已启用' : '已停止（维护继续）'}</Badge></CardContent></Card>
             <Card><CardHeader><CardTitle className="text-sm">冷却中渠道</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{states.length}</CardContent></Card>
             <Card><CardHeader><CardTitle className="text-sm">规则数量</CardTitle></CardHeader><CardContent className="text-2xl font-bold">{rules.length}</CardContent></Card>
-            <Card><CardHeader><CardTitle className="text-sm">最近扫描</CardTitle></CardHeader><CardContent className="text-sm">{lastScan ? `扫描 ${lastScan.scanned_logs} / 命中 ${lastScan.matched}` : '尚未手动扫描'}</CardContent></Card>
+            <Card><CardHeader><CardTitle className="text-sm">最近扫描</CardTitle></CardHeader><CardContent className="text-sm">{lastScan ? `扫描 ${lastScan.scanned_logs} / 命中 ${lastScan.matched} / 入队 ${lastScan.queued || 0}${lastScan.needs_manual ? ` / 需人工 ${lastScan.needs_manual}` : ''}` : '尚未手动扫描'}</CardContent></Card>
           </div>
 
           <Card>
@@ -509,7 +529,7 @@ export function ChannelCooldown() {
             <CardContent className="grid gap-4 md:grid-cols-3">
               <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={settings.enabled} onChange={e => setSettings({ ...settings, enabled: e.target.checked })} />
-                启用后台自动扫描
+                摄取新的 NewAPI 日志
               </label>
               <label className="space-y-1 text-sm">扫描间隔（秒）<Input type="number" value={settings.scan_interval_seconds} onChange={e => setSettings({ ...settings, scan_interval_seconds: Number(e.target.value) })} /></label>
               <label className="space-y-1 text-sm">首次回看窗口（秒）<Input type="number" value={settings.log_window_seconds} onChange={e => setSettings({ ...settings, log_window_seconds: Number(e.target.value) })} /></label>
@@ -572,20 +592,25 @@ export function ChannelCooldown() {
           <Card>
             <CardHeader><CardTitle className="flex items-center gap-2"><PauseCircle className="h-5 w-5" />当前冷却</CardTitle></CardHeader>
             <CardContent className="overflow-x-auto">
-              <table className="w-full min-w-[760px] text-sm">
-                <thead><tr className="text-left border-b"><th className="p-2">渠道</th><th>原因</th><th>触发日志</th><th>剩余</th><th>到期时间</th><th>操作</th></tr></thead>
+              <table className="w-full min-w-[1100px] text-sm">
+                <thead><tr className="text-left border-b"><th className="p-2">渠道</th><th>状态</th><th>原因</th><th>触发日志</th><th>剩余</th><th>到期时间</th><th>最后错误</th><th className="sticky right-0 z-20 min-w-[172px] bg-card px-2 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]">操作</th></tr></thead>
                 <tbody>
                   {states.map(item => (
                     <tr key={item.channel_id} className="border-b">
                       <td className="p-2 font-medium">#{item.channel_id} {item.channel_name}</td>
-                      <td>{item.trigger_reason || item.last_error || '-'}</td>
+                      <td><Badge variant={item.restore_status === 'needs_manual' ? 'destructive' : item.restore_status === 'restoring' ? 'secondary' : 'warning'}>{item.restore_status}</Badge></td>
+                      <td>{item.trigger_reason || '-'}</td>
                       <td>{item.trigger_log_id || '-'} / {item.trigger_status_code || '-'}</td>
                       <td><Badge variant="warning">{formatDuration(item.remaining_seconds)}</Badge></td>
                       <td>{formatTime(item.cooldown_until)}</td>
-                      <td><Button size="sm" variant="outline" onClick={() => void restoreChannel(item.channel_id)}><TimerReset className="h-4 w-4 mr-1" />恢复</Button></td>
+                      <td className="max-w-[280px] whitespace-normal break-words">{item.last_error || '-'}</td>
+                      <td className="sticky right-0 z-10 min-w-[172px] bg-card px-2 shadow-[-8px_0_12px_-12px_rgba(15,23,42,0.45)]"><div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant={item.restore_status === 'needs_manual' ? 'destructive' : 'outline'} disabled={item.restore_status === 'restoring'} onClick={() => void restoreChannel(item)}><TimerReset className="h-4 w-4 mr-1" />{item.restore_status === 'needs_manual' ? '人工强制处理' : item.restore_status === 'restoring' ? '处理中' : '恢复'}</Button>
+                        {item.restore_status === 'pending' && <Button size="sm" variant="ghost" onClick={() => void restoreChannel(item, true)}>确认关闭</Button>}
+                      </div></td>
                     </tr>
                   ))}
-                  {states.length === 0 && <tr><td className="p-4 text-muted-foreground" colSpan={6}>当前没有渠道处于冷却中。</td></tr>}
+                  {states.length === 0 && <tr><td className="p-4 text-muted-foreground" colSpan={8}>当前没有待恢复、恢复中或需人工处理的渠道。</td></tr>}
                 </tbody>
               </table>
             </CardContent>

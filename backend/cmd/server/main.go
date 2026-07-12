@@ -329,40 +329,47 @@ func backgroundChannelCooldown(stop <-chan struct{}) {
 		return
 	}
 
-	logger.L.System("[渠道冷却] 后台扫描任务已启动")
+	logger.L.System("[渠道冷却] 后台维护任务已启动")
 	const idleInterval = 60 * time.Second
-	currentInterval := idleInterval
-	timer := time.NewTimer(currentInterval)
-	defer timer.Stop()
-
-	loadInterval := func() (time.Duration, bool) {
+	loadSettings := func() (service.ChannelCooldownSettings, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		settings, err := service.NewChannelCooldownService().GetSettings(ctx)
 		if err != nil {
 			logger.L.Debug("[渠道冷却] 读取配置失败: " + err.Error())
-			return idleInterval, false
+			return service.ChannelCooldownSettings{}, false
 		}
-		if !settings.Enabled {
-			return idleInterval, false
-		}
-		return time.Duration(channelCooldownBackgroundIntervalSeconds(settings)) * time.Second, true
+		return settings, true
 	}
+
+	settings, loaded := loadSettings()
+	currentInterval := idleInterval
+	if loaded {
+		currentInterval = time.Duration(channelCooldownBackgroundIntervalSeconds(settings)) * time.Second
+	}
+	// Do one maintenance pass after the startup grace period instead of waiting
+	// an additional idle interval. This bounds restart-time restore delay and
+	// promptly resumes durable intents left by a crash.
+	channelCooldownOnce(loaded && settings.Enabled)
+	timer := time.NewTimer(currentInterval)
+	defer timer.Stop()
 
 	for {
 		select {
 		case <-timer.C:
-			next, active := loadInterval()
-			if active {
-				channelCooldownOnce()
+			settings, loaded := loadSettings()
+			next := idleInterval
+			if loaded {
+				next = time.Duration(channelCooldownBackgroundIntervalSeconds(settings)) * time.Second
 			}
+			channelCooldownOnce(loaded && settings.Enabled)
 			if next != currentInterval {
-				logger.L.System(fmt.Sprintf("[渠道冷却] 调整扫描间隔为 %s (active=%v)", next, active))
+				logger.L.System(fmt.Sprintf("[渠道冷却] 调整维护间隔为 %s (ingest_enabled=%v)", next, loaded && settings.Enabled))
 				currentInterval = next
 			}
 			timer.Reset(currentInterval)
 		case <-stop:
-			logger.L.System("[渠道冷却] 后台扫描任务已停止")
+			logger.L.System("[渠道冷却] 后台维护任务已停止")
 			return
 		}
 	}
@@ -377,37 +384,49 @@ func channelCooldownBackgroundIntervalSeconds(settings service.ChannelCooldownSe
 	if restore <= 0 {
 		restore = 30
 	}
+	if !settings.Enabled {
+		return restore
+	}
 	if restore < scan {
 		return restore
 	}
 	return scan
 }
 
-func channelCooldownOnce() {
+func channelCooldownOnce(ingestEnabled bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			logger.L.Error(fmt.Sprintf("[渠道冷却] 执行 panic: %v", r))
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
 	svc := service.NewChannelCooldownService()
-	restore, err := svc.RestoreExpiredCooldowns(ctx)
+	maintenanceCtx, maintenanceCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	maintenance, err := svc.MaintainOnce(maintenanceCtx)
+	maintenanceCancel()
 	if err != nil {
-		logger.L.Warn("[渠道冷却] 恢复检查失败: " + err.Error())
-	} else if restore.Restored > 0 || restore.Skipped > 0 || restore.Failed > 0 {
-		logger.L.System(fmt.Sprintf("[渠道冷却] 恢复检查: restored=%d skipped=%d failed=%d", restore.Restored, restore.Skipped, restore.Failed))
+		logger.L.Warn("[渠道冷却] 维护失败: " + err.Error())
+	}
+	if maintenance.Restore.Restored > 0 || maintenance.Restore.Reconciled > 0 || maintenance.Restore.NeedsManual > 0 ||
+		maintenance.Restore.Skipped > 0 || maintenance.Restore.Failed > 0 || maintenance.Drain.Retryable > 0 || maintenance.Drain.NeedsManual > 0 || maintenance.Drain.Reconciled > 0 {
+		logger.L.System(fmt.Sprintf("[渠道冷却] 维护完成: restored=%d reconciled=%d restore_skipped=%d restore_failed=%d started=%d extended=%d retryable=%d needs_manual=%d",
+			maintenance.Restore.Restored, maintenance.Restore.Reconciled+maintenance.Drain.Reconciled, maintenance.Restore.Skipped, maintenance.Restore.Failed,
+			maintenance.Drain.CooldownsStarted, maintenance.Drain.CooldownsExtended, maintenance.Drain.Retryable,
+			maintenance.Restore.NeedsManual+maintenance.Drain.NeedsManual))
+	}
+	if !ingestEnabled {
+		return
 	}
 
-	scan, err := svc.ScanOnce(ctx)
+	scanCtx, scanCancel := context.WithTimeout(context.Background(), 45*time.Second)
+	scan, err := svc.ScanOnce(scanCtx)
+	scanCancel()
 	if err != nil {
 		logger.L.Warn("[渠道冷却] 扫描失败: " + err.Error())
 		return
 	}
 	if scan.Matched > 0 || scan.CooldownsStarted > 0 || scan.CooldownsExtended > 0 {
-		logger.L.System(fmt.Sprintf("[渠道冷却] 扫描完成: scanned=%d matched=%d started=%d extended=%d skipped=%d",
-			scan.ScannedLogs, scan.Matched, scan.CooldownsStarted, scan.CooldownsExtended, scan.Skipped))
+		logger.L.System(fmt.Sprintf("[渠道冷却] 扫描完成: scanned=%d matched=%d queued=%d started=%d extended=%d skipped=%d retryable=%d needs_manual=%d reconciled=%d",
+			scan.ScannedLogs, scan.Matched, scan.Queued, scan.CooldownsStarted, scan.CooldownsExtended, scan.Skipped, scan.Retryable, scan.NeedsManual, scan.Reconciled))
 	}
 }
 
