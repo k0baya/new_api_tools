@@ -277,6 +277,98 @@ func TestChannelCooldownConsecutiveThresholdUsesStreamFirstResponseTime(t *testi
 	}
 }
 
+func TestChannelCooldownEmptyResponseMatchesSupportedSignatures(t *testing.T) {
+	legacyEOF := `{"stream_status":{"status":"ok","end_reason":"eof"},"frt":33359}`
+	clientGone := `{"stream_status":{"status":"error","end_reason":"client_gone","end_error":"context canceled"},"frt":-1000}`
+
+	cases := []struct {
+		name string
+		row  channelCooldownLogRow
+		want bool
+	}{
+		{
+			name: "normal eof with zero billing matches",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: legacyEOF},
+			want: true,
+		},
+		{
+			name: "normal eof with prompt tokens does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: legacyEOF, PromptTokens: 1},
+			want: false,
+		},
+		{
+			name: "normal eof with completion tokens does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: legacyEOF, CompletionTokens: 1},
+			want: false,
+		},
+		{
+			name: "normal eof with quota does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: legacyEOF, Quota: 1},
+			want: false,
+		},
+		{
+			name: "client gone before first response ignores prompt tokens and quota",
+			row: channelCooldownLogRow{
+				Type:             2,
+				IsStream:         true,
+				Other:            clientGone,
+				PromptTokens:     685,
+				CompletionTokens: 0,
+				Quota:            2569,
+			},
+			want: true,
+		},
+		{
+			name: "client gone after output does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: clientGone, CompletionTokens: 1},
+			want: false,
+		},
+		{
+			name: "client gone after first response does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: `{"stream_status":{"status":"error","end_reason":"client_gone","end_error":"context canceled"},"frt":1200}`},
+			want: false,
+		},
+		{
+			name: "client gone without negative first response marker does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: `{"stream_status":{"status":"error","end_reason":"client_gone","end_error":"context canceled"},"frt":0}`},
+			want: false,
+		},
+		{
+			name: "client gone with other end error does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: `{"stream_status":{"status":"error","end_reason":"client_gone","end_error":"context deadline exceeded"},"frt":-1000}`},
+			want: false,
+		},
+		{
+			name: "other end reason does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: `{"stream_status":{"status":"error","end_reason":"upstream_error","end_error":"context canceled"},"frt":-1000}`},
+			want: false,
+		},
+		{
+			name: "non error client gone does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: true, Other: `{"stream_status":{"status":"ok","end_reason":"client_gone","end_error":"context canceled"},"frt":-1000}`},
+			want: false,
+		},
+		{
+			name: "non stream client gone does not match",
+			row:  channelCooldownLogRow{Type: 2, IsStream: false, Other: clientGone},
+			want: false,
+		},
+		{
+			name: "non completion log type does not match",
+			row:  channelCooldownLogRow{Type: 5, IsStream: true, Other: clientGone},
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isChannelCooldownEmptyResponse(tc.row); got != tc.want {
+				t.Fatalf("empty response match = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestChannelCooldownRejectsEmptyResponseThresholdAboveThree(t *testing.T) {
 	ctx := context.Background()
 	svc := setupChannelCooldownTest(t)
@@ -386,6 +478,69 @@ func TestChannelCooldownEmptyResponseThresholdStartsCooldown(t *testing.T) {
 	}
 	if status != 3 {
 		t.Fatalf("channel status = %d, want 3", status)
+	}
+}
+
+func TestChannelCooldownClientGoneEmptyResponsesStartStrictConsecutiveCooldown(t *testing.T) {
+	ctx := context.Background()
+	svc := setupChannelCooldownTest(t)
+	now := time.Now().Unix()
+
+	appDB := svc.appDB.DB
+	appDB.MustExec(`INSERT INTO channels (id, name, status, tag) VALUES (709, 'client-gone-consecutive', 1, 'openai')`)
+	appDB.MustExec(`INSERT INTO abilities (channel_id, enabled) VALUES (709, true)`)
+	appDB.MustExec(`INSERT INTO logs (id, created_at, type, content, use_time, is_stream, channel_id, channel_name, other, prompt_tokens, completion_tokens, quota) VALUES
+		(407372, ?, 2, 'context canceled', 63, true, 709, 'client-gone-consecutive', '{"stream_status":{"status":"error","end_reason":"client_gone","end_error":"context canceled"},"frt":-1000}', 0, 0, 0),
+		(407373, ?, 2, 'context canceled', 64, true, 709, 'client-gone-consecutive', '{"stream_status":{"status":"error","end_reason":"client_gone","end_error":"context canceled"},"frt":-1000}', 685, 0, 2569)`, now-1, now)
+
+	rule, err := svc.CreateRule(ctx, ChannelCooldownRuleInput{
+		Name:                   "strict client gone empty response cooldown",
+		Enabled:                boolPtr(true),
+		ChannelScope:           "selected",
+		ChannelIDs:             []int64{709},
+		EmptyResponseThreshold: 2,
+		CooldownSeconds:        60,
+		WithinSeconds:          300,
+	})
+	if err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+
+	result, err := svc.ScanOnce(ctx)
+	if err != nil {
+		t.Fatalf("scan once: %v", err)
+	}
+	if result.Matched != 1 || result.CooldownsStarted != 1 {
+		t.Fatalf("scan result = %+v, want one cooldown after two strictly consecutive client_gone empty responses", result)
+	}
+
+	var channelStatus int
+	if err := appDB.QueryRowx(`SELECT status FROM channels WHERE id = 709`).Scan(&channelStatus); err != nil {
+		t.Fatal(err)
+	}
+	if channelStatus != 3 {
+		t.Fatalf("channel status = %d, want 3", channelStatus)
+	}
+
+	var abilityEnabled bool
+	if err := appDB.QueryRowx(`SELECT enabled FROM abilities WHERE channel_id = 709`).Scan(&abilityEnabled); err != nil {
+		t.Fatal(err)
+	}
+	if abilityEnabled {
+		t.Fatalf("ability enabled = true, want false")
+	}
+
+	store, err := svc.openStore()
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+	var matchKind string
+	if err := store.QueryRowContext(ctx, `SELECT match_kind FROM channel_cooldown_processed_triggers WHERE log_id = 407373 AND rule_id = ?`, rule.ID).Scan(&matchKind); err != nil {
+		t.Fatalf("load trigger match kind: %v", err)
+	}
+	if matchKind != string(channelCooldownMatchEmptyResponse) {
+		t.Fatalf("match_kind = %q, want %q", matchKind, channelCooldownMatchEmptyResponse)
 	}
 }
 

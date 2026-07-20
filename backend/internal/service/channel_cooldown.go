@@ -3906,28 +3906,30 @@ func isChannelCooldownEmptyResponse(row channelCooldownLogRow) bool {
 	if row.Type != 2 || !row.IsStream {
 		return false
 	}
-	if row.PromptTokens != 0 || row.CompletionTokens != 0 || row.Quota != 0 {
-		return false
+	status, endReason, endError := extractChannelCooldownStreamStatus(row.Other)
+	if status == "ok" && endReason == "eof" {
+		return row.PromptTokens == 0 && row.CompletionTokens == 0 && row.Quota == 0
 	}
-	status, endReason := extractChannelCooldownStreamStatus(row.Other)
-	return status == "ok" && endReason == "eof"
+	return status == "error" && endReason == "client_gone" && endError == "context canceled" &&
+		row.CompletionTokens == 0 && extractCooldownIntFromJSON(row.Other, "frt") < 0
 }
 
-func extractChannelCooldownStreamStatus(raw string) (string, string) {
+func extractChannelCooldownStreamStatus(raw string) (string, string, string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || !strings.HasPrefix(raw, "{") {
-		return "", ""
+		return "", "", ""
 	}
 	var v interface{}
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
-		return "", ""
+		return "", "", ""
 	}
 	streamStatus, ok := findCooldownObjectField(v, "stream_status")
 	if !ok {
-		return "", ""
+		return "", "", ""
 	}
 	return strings.ToLower(strings.TrimSpace(cooldownStringField(streamStatus, "status"))),
-		strings.ToLower(strings.TrimSpace(cooldownStringField(streamStatus, "end_reason")))
+		strings.ToLower(strings.TrimSpace(cooldownStringField(streamStatus, "end_reason"))),
+		strings.ToLower(strings.TrimSpace(cooldownStringField(streamStatus, "end_error")))
 }
 
 func findCooldownObjectField(v interface{}, key string) (map[string]interface{}, bool) {

@@ -148,7 +148,7 @@ NewAPI-Tool 接入流程：
 
 - 状态码表达式支持 `429`、`500-599`、`429,500-599,524`。
 - 超时阈值只针对流式日志生效，基于 `logs.is_stream = true` 且 `logs.other` JSON 中的 `frt`（NewAPI 前端“首字”延迟，毫秒）；`frt <= 0` 或非流式日志不会触发超时冷却。
-- 连续空回复阈值是固定选项 `0-3`：`0` 表示忽略；`1-3` 表示同一渠道最近日志必须严格连续出现对应次数的流式零 token EOF 记录，若中间出现成功/非空/其他错误日志则重新计数。
+- 连续空回复阈值是固定选项 `0-3`：`0` 表示忽略；`1-3` 表示同一渠道最近日志必须严格连续出现对应次数的空回复。空回复均要求 `type=2`、`is_stream=true`，包括两类：正常 EOF 零计费（`status=ok`、`end_reason=eof`，且 prompt / completion / quota 全零），以及首字前 `client_gone` 零输出（`status=error`、`end_reason=client_gone`、`end_error=context canceled`、`completion_tokens=0`、`frt<0`；此时 prompt / quota 可非零）。若中间出现成功、非空或其他错误日志则重新计数。
 - 命中后本工具会写 NewAPI 主库：`channels.status = 3`，并同步 `abilities.enabled = false`。
 - 冷却到期后仅恢复本工具本地状态表中 `restore_status='pending'` 的渠道：`channels.status = 1`，`abilities.enabled = true`。
 - 若管理员在冷却期间手动禁用为 `channels.status = 2`，本工具会跳过自动恢复，避免覆盖人工操作。

@@ -503,7 +503,7 @@ export function ChannelCooldown() {
         <CardContent className="pt-4 flex gap-3 text-sm text-amber-700 dark:text-amber-300">
           <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
           <div>
-            渠道冷却采用旁路日志扫描模式，会有扫描间隔和 NewAPI 渠道缓存同步延迟。总开关只控制是否摄取新的 NewAPI 日志；关闭后后台仍会恢复已到期状态，并继续重试或收敛已经持久化接受的手动/扫描动作。它不会改变 NewAPI 请求超时配置；超时阈值只匹配流式日志的首字延迟（logs.other.frt），连续空回复只支持 0-3 次严格连续判断，命中规则后临时写库禁用渠道。
+            渠道冷却采用旁路日志扫描模式，会有扫描间隔和 NewAPI 渠道缓存同步延迟。总开关只控制是否摄取新的 NewAPI 日志；关闭后后台仍会恢复已到期状态，并继续重试或收敛已经持久化接受的手动/扫描动作。它不会改变 NewAPI 请求超时配置；超时阈值只匹配流式日志的首字延迟（logs.other.frt），连续空回复只支持 0-3 次严格连续判断，识别两类 type=2 流式记录：正常 EOF 零计费（ok/eof 且 token/quota 全零）和首字前 client_gone 零输出（error/client_gone/context canceled、completion=0、frt&lt;0；prompt/quota 可非零），命中规则后临时写库禁用渠道。
           </div>
         </CardContent>
       </Card>
