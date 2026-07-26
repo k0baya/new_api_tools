@@ -717,12 +717,12 @@ export function ChannelCooldown() {
                 <div
                   key={channel.id}
                   className={cn(
-                    'rounded border p-3 space-y-2 bg-card/60 transition-colors',
+                    'min-w-0 rounded border p-3 space-y-2 bg-card/60 transition-colors',
                     isSelected && 'border-primary/40 border-l-4 border-l-primary bg-primary/5 shadow-sm',
                   )}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-medium">#{channel.id} {channel.name}</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">#{channel.id} {channel.name}</span>
                     <input
                       type="checkbox"
                       className="h-4 w-4 shrink-0 rounded border-input accent-primary"
