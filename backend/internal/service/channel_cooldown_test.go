@@ -2844,6 +2844,34 @@ func TestChannelCooldownLogSourceSafetyChecks(t *testing.T) {
 		}
 	})
 
+	t.Run("ClickHouse fails closed without advancing cursor", func(t *testing.T) {
+		ctx := context.Background()
+		svc := setupChannelCooldownTest(t)
+		if _, err := svc.CreateRule(ctx, ChannelCooldownRuleInput{
+			Name: "clickhouse", Enabled: boolPtr(true), ChannelScope: "all", StatusCodes: "500", CooldownSeconds: 60,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc.logDB.IsCH = true
+		database.SetLogForTesting(svc.logDB, database.LogSourceMetadata{Identity: "source-clickhouse", Configured: true})
+		if _, err := svc.ScanOnce(ctx); !errors.Is(err, ErrChannelCooldownLogSourceUnavailable) ||
+			!strings.Contains(err.Error(), "stable non-zero id cursor") {
+			t.Fatalf("scan err=%v, want explicit ClickHouse fail-closed error", err)
+		}
+		store, err := svc.openStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		state, err := getChannelCooldownScanState(ctx, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.LastLogID != 0 || state.LogSourceIdentity != "" {
+			t.Fatalf("ClickHouse refusal mutated scan binding: %+v", state)
+		}
+	})
+
 	t.Run("source identity change", func(t *testing.T) {
 		ctx := context.Background()
 		svc := setupChannelCooldownTest(t)

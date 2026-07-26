@@ -158,6 +158,8 @@ NewAPI-Tool 接入流程：
 渠道冷却的规则、状态、事件和扫描游标写入本工具本地状态库 `DATA_DIR/abuse-broadcast.db` 的 `channel_cooldown_*` 表，复用联合广播所在 SQLite 文件，不新增独立 SQLite，也不修改 NewAPI 原始 schema。
 
 > 注意：渠道冷却是旁路日志扫描模式，不接管 NewAPI 请求流量，也不会修改 NewAPI 的请求超时配置。写库禁用后，实际停止选用该渠道的时间还取决于 NewAPI 进程自身的渠道缓存同步频率。
+>
+> 渠道冷却当前要求日志源为 MySQL 或 PostgreSQL。ClickHouse 日志库仍可用于本项目的仪表盘、风控和日志分析，但其 NewAPI 兼容日志可能没有稳定递增的非零 `id`，也可能不含 `channel_name`；这无法满足渠道冷却对严格顺序、游标和触发去重的安全要求。因此检测到 ClickHouse `LOG_SQL_DSN` 时，渠道冷却扫描会明确拒绝并保持游标不变，而不会静默漏扫。需要使用渠道冷却时，请为日志提供 MySQL 或 PostgreSQL 数据源。
 
 ## 本地开发
 

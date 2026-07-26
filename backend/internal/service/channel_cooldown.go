@@ -1459,6 +1459,12 @@ func (s *ChannelCooldownService) resolveChannelCooldownLogSource(ctx context.Con
 	if logSourceMetadata.Configured && logSourceMetadata.Fallback {
 		return database.ResolvedLogSource{}, 0, fmt.Errorf("%w: configured LOG_SQL_DSN is using the main database fallback", ErrChannelCooldownLogSourceUnavailable)
 	}
+	if s.logDB != nil && s.logDB.IsCH {
+		return database.ResolvedLogSource{}, 0, fmt.Errorf(
+			"%w: ClickHouse logs cannot provide the stable non-zero id cursor required for strict ordering and trigger deduplication; use a MySQL or PostgreSQL log source for channel cooldown",
+			ErrChannelCooldownLogSourceUnavailable,
+		)
+	}
 	resolvedLogSource, err := s.logDB.ResolveLogSource(ctx, logSourceMetadata.Identity)
 	if err != nil {
 		return database.ResolvedLogSource{}, 0, fmt.Errorf("%w: %v", ErrChannelCooldownLogSourceUnavailable, err)
