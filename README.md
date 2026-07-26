@@ -43,6 +43,7 @@
 | 兑换码管理 | 批量生成兑换码，支持固定/随机额度、前缀、过期时间、高级筛选、复制和批量删除。 |
 | 风控中心 | 查看高频请求、额度消耗、关联账号、同 IP 注册、Token 轮换、封禁记录和用户风险画像。 |
 | 联合违规广播 | 接入独立 `newapi-tool-AbuseHub`，同步外部通报，本地匹配 email / OAuth / LinuxDo / IP 等身份线索，由管理员人工复核。 |
+| 渠道冷却 | 按渠道配置状态码、流式首字延迟阈值、连续空回复阈值和冷却时长；命中日志后临时禁用渠道，到期后只恢复本工具发起的冷却。 |
 | IP 与日志分析 | 对大表 `logs` 做缓存化统计，提供 IP 分布、共享 IP、用户请求排行、模型使用和同步状态。 |
 | 模型监控 | 配置模型状态看板、时间窗口、展示主题、刷新间隔、分组和可公开嵌入的模型状态页。 |
 | 用户与令牌运维 | 用户列表、封禁/解封、软删除清理、令牌统计、分组预览和自动分组任务。 |
@@ -85,7 +86,7 @@ docker-compose up -d
 
 ### 日志分库（LOG_SQL_DSN）自动兼容
 
-部分 NewAPI fork 支持 `LOG_SQL_DSN`，把 `logs` 表整张分离到**独立日志数据库**。这种部署下主库的 `logs` 表会被冻结、不再更新——本工具若只连主库，则**仪表盘流量分析、使用日志、模型监控、风控 / IP 分析全部显示为 0**（其余如用户、令牌、兑换码数据正常）。
+部分 NewAPI fork 支持 `LOG_SQL_DSN`，把 `logs` 表整张分离到**独立日志数据库**（MySQL、PostgreSQL 或 ClickHouse）。这种部署下主库的 `logs` 表会被冻结、不再更新——本工具若只连主库，则**仪表盘流量分析、使用日志、模型监控、风控 / IP 分析全部显示为 0**（其余如用户、令牌、兑换码数据正常）。
 
 **无需任何额外操作**：上面的一键脚本 / `deploy.sh` 会自动检测 NewAPI 是否启用了 `LOG_SQL_DSN`，若启用则自动解析、做容器名 / 网络改写、写入工具 `.env` 并把工具容器接入日志库网络。NewAPI 未启用时则跳过（日志查询回落主库，行为不变）。
 
@@ -114,7 +115,7 @@ bash <(curl -sSL https://raw.githubusercontent.com/james-6-23/new_api_tools/main
 | `JWT_SECRET` | JWT 签名密钥 | 部署脚本自动生成 |
 | `JWT_EXPIRE_HOURS` | JWT 过期时间（小时） | `24` |
 | `SQL_DSN` | 推荐的完整数据库连接串 | `host=... port=5432 user=...` |
-| `LOG_SQL_DSN` | 日志专用库连接串（NewAPI 用 `LOG_SQL_DSN` 分库时才需要；留空则日志查询回落主库）。建议用 `setup-log-db.sh` 自动生成 | 可选 |
+| `LOG_SQL_DSN` | 日志专用库连接串（支持 MySQL、PostgreSQL 和 ClickHouse；留空则日志查询回落主库）。建议用 `setup-log-db.sh` 自动生成 | `clickhouse://user:pass@host:9000/logs` / 可选 |
 | `DB_ENGINE` | 兼容旧版分离配置的数据库类型 | `postgres` / `mysql` |
 | `DB_DNS` | 数据库主机或容器服务名 | `postgres` |
 | `DB_PORT` | 数据库端口 | `5432` / `3306` |
@@ -128,6 +129,8 @@ bash <(curl -sSL https://raw.githubusercontent.com/james-6-23/new_api_tools/main
 | `REDIS_PASSWORD` | 内置 Redis 密码 | 留空或自定义 |
 | `TIMEZONE` | 服务时区 | `Asia/Shanghai` |
 | `LOG_LEVEL` | 日志级别 | `info` |
+| `DOWNLOAD_GEOIP` | 部署脚本是否下载 GeoIP（IP 定位用，约 70MB；可选，默认交互询问且默认跳过） | `0` 跳过 / `1` 下载 |
+| `SKIP_GEOIP_DOWNLOAD` | 设为 `1` 时强制跳过 GeoIP 下载 | 可选 |
 
 ## 联合违规广播接入
 
@@ -140,6 +143,23 @@ NewAPI-Tool 接入流程：
 3. 点击「连接 Hub」，Hub 收到心跳后会把该密钥激活为已连接节点。
 
 之后 NewAPI-Tool 会定时拉取 `GET /v1/reports`，并把收到的通报写入本地 SQLite 缓存（`DATA_DIR/abuse-broadcast.db`），不修改 NewAPI 原有表结构。
+
+## 渠道冷却
+
+「渠道冷却」用于处理上游渠道短时间异常的场景。管理员可以在前端新增规则，按指定渠道 ID、渠道标签或全部渠道匹配日志中的状态码和流式首字延迟表现：
+
+- 状态码表达式支持 `429`、`500-599`、`429,500-599,524`。
+- 超时阈值只针对流式日志生效，基于 `logs.is_stream = true` 且 `logs.other` JSON 中的 `frt`（NewAPI 前端“首字”延迟，毫秒）；`frt <= 0` 或非流式日志不会触发超时冷却。
+- 连续空回复阈值是固定选项 `0-3`：`0` 表示忽略；`1-3` 表示同一渠道最近日志必须严格连续出现对应次数的空回复。空回复均要求 `type=2`、`is_stream=true`，包括两类：正常 EOF 零计费（`status=ok`、`end_reason=eof`，且 prompt / completion / quota 全零），以及首字前 `client_gone` 零输出（`status=error`、`end_reason=client_gone`、`end_error=context canceled`、`completion_tokens=0`、`frt<0`；此时 prompt / quota 可非零）。若中间出现成功、非空或其他错误日志则重新计数。
+- 命中后本工具会写 NewAPI 主库：`channels.status = 3`，并同步 `abilities.enabled = false`。
+- 冷却到期后仅恢复本工具本地状态表中 `restore_status='pending'` 的渠道：`channels.status = 1`，`abilities.enabled = true`。
+- 若管理员在冷却期间手动禁用为 `channels.status = 2`，本工具会跳过自动恢复，避免覆盖人工操作。
+
+渠道冷却的规则、状态、事件和扫描游标写入本工具本地状态库 `DATA_DIR/abuse-broadcast.db` 的 `channel_cooldown_*` 表，复用联合广播所在 SQLite 文件，不新增独立 SQLite，也不修改 NewAPI 原始 schema。
+
+> 注意：渠道冷却是旁路日志扫描模式，不接管 NewAPI 请求流量，也不会修改 NewAPI 的请求超时配置。写库禁用后，实际停止选用该渠道的时间还取决于 NewAPI 进程自身的渠道缓存同步频率。
+>
+> 渠道冷却当前要求日志源为 MySQL 或 PostgreSQL。ClickHouse 日志库仍可用于本项目的仪表盘、风控和日志分析，但其 NewAPI 兼容日志可能没有稳定递增的非零 `id`，也可能不含 `channel_name`；这无法满足渠道冷却对严格顺序、游标和触发去重的安全要求。因此检测到 ClickHouse `LOG_SQL_DSN` 时，渠道冷却扫描会明确拒绝并保持游标不变，而不会静默漏扫。需要使用渠道冷却时，请为日志提供 MySQL 或 PostgreSQL 数据源。
 
 ## 本地开发
 
@@ -172,6 +192,7 @@ npm run dev
 | 兑换码 | `GET /api/redemptions`、`POST /api/redemptions/generate` |
 | 风控 | `GET /api/risk/*`、`GET /api/ip/*`、`POST /api/ai-ban/*` |
 | 联合广播 | `GET /api/abuse-broadcast/*`、`POST /api/abuse-broadcast/*` |
+| 渠道冷却 | `GET /api/channel-cooldown/*`、`POST /api/channel-cooldown/scan`、`POST /api/channel-cooldown/channels/:id/*` |
 | 模型状态 | `GET /api/model-status/*`、`GET /api/embed/model-status/*` |
 | 用户与令牌 | `GET /api/users`、`GET /api/tokens`、`GET /api/auto-group/*` |
 | 存储与系统 | `GET /api/storage/*`、`GET /api/system/*` |

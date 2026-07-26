@@ -109,3 +109,7 @@ abuse-broadcast-system-plan.md
 new-api/
 newapi-tool-AbuseHub/
 AGENTS.md
+
+# Local Codex production-test artifacts
+.codex-prodtest/
+output/
